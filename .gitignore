@@ -1,0 +1,13 @@
+# Local environments and caches
+.venv/
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+
+# Build outputs (the EXE and the ZIP exceed GitHub's 100 MB file limit;
+# publish them as release assets instead of committing them)
+build/
+dist/
+*.zip
+HANDOFF.md
