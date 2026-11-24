@@ -17,18 +17,22 @@ def adaptive(image, p, _context):
     return cv2.adaptiveThreshold(luminance(image), 255, method, cv2.THRESH_BINARY, int(p["block"]), float(p["offset"]))
 
 
-@register("local_threshold")
-def local_threshold(image, p, _context):
-    gray = luminance(image).astype(np.float64)
-    window = (int(p["window"]), int(p["window"]))
-    mean = cv2.blur(gray, window)
-    deviation = np.sqrt(np.maximum(cv2.blur(gray * gray, window) - mean * mean, 0))
-    k = float(p["k"])
-    if p["method"] == "Niblack":
+def local_threshold_mask(gray: np.ndarray, window: int, k: float, method: str = "Sauvola") -> np.ndarray:
+    """Niblack (m + kσ) or Sauvola (m(1 + k(σ/128 − 1))) threshold; 255 = bright."""
+    source = gray.astype(np.float64)
+    size = (int(window), int(window))
+    mean = cv2.blur(source, size)
+    deviation = np.sqrt(np.maximum(cv2.blur(source * source, size) - mean * mean, 0))
+    if method == "Niblack":
         limit = mean + k * deviation
     else:
         limit = mean * (1 + k * (deviation / 128.0 - 1))
-    return np.where(gray > limit, 255, 0).astype(np.uint8)
+    return np.where(source > limit, 255, 0).astype(np.uint8)
+
+
+@register("local_threshold")
+def local_threshold(image, p, _context):
+    return local_threshold_mask(luminance(image), int(p["window"]), float(p["k"]), p["method"])
 
 
 def canny_edges(gray: np.ndarray, low: int, high: int, kernel: int = 5) -> np.ndarray:
@@ -98,11 +102,17 @@ def region_grow(image, p, _context):
     return OperationResult(out, {"message": "Region area: {area} px", "area": int(area)})
 
 
-@register("watershed")
-def watershed(image, p, _context):
+def watershed_markers(image: np.ndarray, level: float, invert: bool, mask: np.ndarray | None = None) -> tuple[np.ndarray, int]:
+    """Marker-controlled watershed.
+
+    Returns ``(markers, objects)`` where markers is int32 with -1 on dams,
+    1 for background and 2..objects+1 for the separated objects. ``mask``
+    (0/255) replaces the default Otsu foreground when given.
+    """
     gray = luminance(image)
-    flags = (cv2.THRESH_BINARY_INV if p["invert"] else cv2.THRESH_BINARY) | cv2.THRESH_OTSU
-    _, mask = cv2.threshold(gray, 0, 255, flags)
+    if mask is None:
+        flags = (cv2.THRESH_BINARY_INV if invert else cv2.THRESH_BINARY) | cv2.THRESH_OTSU
+        _, mask = cv2.threshold(gray, 0, 255, flags)
     element = np.ones((3, 3), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, element, iterations=2)
     distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
@@ -111,15 +121,21 @@ def watershed(image, p, _context):
     blob_count, blobs = cv2.connectedComponents(mask)
     deepest = np.zeros(blob_count, np.float32)
     np.maximum.at(deepest, blobs.ravel(), distance.ravel())
-    sure_foreground = ((distance > float(p["foreground"]) * deepest[blobs]) & (mask > 0)).astype(np.uint8) * 255
+    sure_foreground = ((distance > float(level) * deepest[blobs]) & (mask > 0)).astype(np.uint8) * 255
     count, markers = cv2.connectedComponents(sure_foreground)
     markers = markers + 1                 # background marker becomes 1
     markers[(mask > 0) & (sure_foreground == 0)] = 0   # unknown: inside objects only
     # OpenCV floods by neighbor differences, so object edges act as dams. A light
     # blur keeps sensor noise from making the meeting lines ragged.
+    markers = cv2.watershed(cv2.GaussianBlur(as_bgr(image), (5, 5), 0), markers)
+    return markers, int(max(count - 1, 0))
+
+
+@register("watershed")
+def watershed(image, p, _context):
+    markers, count = watershed_markers(image, float(p["foreground"]), bool(p["invert"]))
     color = as_bgr(image)
-    markers = cv2.watershed(cv2.GaussianBlur(color, (5, 5), 0), markers)
-    palette = label_palette(count + 2).astype(np.float32)
+    palette = label_palette(count + 3).astype(np.float32)
     out = color.astype(np.float32)
     regions = markers > 1
     out[regions] = out[regions] * 0.45 + palette[markers[regions]] * 0.55
@@ -128,4 +144,4 @@ def watershed(image, p, _context):
     dams[0, :] = dams[-1, :] = False      # OpenCV also marks the image frame
     dams[:, 0] = dams[:, -1] = False
     out[dams] = (40, 40, 255)
-    return OperationResult(out, {"message": "{count} regions", "count": int(max(count - 1, 0))})
+    return OperationResult(out, {"message": "{count} regions", "count": count})

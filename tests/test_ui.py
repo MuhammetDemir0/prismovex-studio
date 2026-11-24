@@ -83,7 +83,7 @@ class UiTests(unittest.TestCase):
         window = self.window
         started, release = threading.Event(), threading.Event()
 
-        def controlled(image, key, params, original):
+        def controlled(image, key, params, original, roi=None):
             started.set()
             release.wait(5)
             return OperationResult(255 - image), None
@@ -106,7 +106,7 @@ class UiTests(unittest.TestCase):
         started, release = threading.Event(), threading.Event()
         calls = []
 
-        def controlled(image, key, params, original):
+        def controlled(image, key, params, original, roi=None):
             calls.append(key)
             if len(calls) == 2:
                 started.set()

@@ -1,30 +1,58 @@
-"""Batch processing: apply a recipe to every image in a folder."""
+"""Batch processing core: recipe, measurement and inspection over a folder (Qt-free).
+
+The dialog lives in ``batch_dialog.py``. One broken file never stops a batch;
+every input yields an ``ItemResult`` and, when requested, the batch writes
+``summary.csv``, ``objects.csv`` and ``report.html`` into the output folder.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
+from typing import Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
-from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QProgressBar, QPushButton, QVBoxLayout, QWidget,
-)
+import numpy as np
 
+from analysis import AnalysisSettings, Calibration, draw_overlay as draw_measurement, measure
 from diagnostics import LOGGER
-from document import RecipeStep, run_recipe
+from document import Region, RecipeStep, roi_from_region, run_recipe
 from engine import OPEN_EXTENSIONS, load_image, save_image
-from i18n import translate
+from inspection import InspectionSettings, draw_overlay as draw_inspection, inspect
+from report import ItemResult, ReportContext, thumbnail_png, write_reports
 
 FORMATS = (("Same as input", None), ("PNG", ".png"), ("JPEG", ".jpg"), ("TIFF", ".tif"), ("WebP", ".webp"))
 
 
+@dataclass(frozen=True)
+class MeasureJob:
+    settings: AnalysisSettings
+    calibration: Calibration
+    region: Region | None = None
+
+
+@dataclass(frozen=True)
+class InspectJob:
+    reference: np.ndarray
+    settings: InspectionSettings
+    calibration: Calibration
+    region: Region | None = None
+    reference_name: str = ""
+
+
 @dataclass
 class BatchReport:
-    written: list[Path] = field(default_factory=list)
-    failed: list[tuple[Path, str]] = field(default_factory=list)
+    items: list[ItemResult] = field(default_factory=list)
+    report_files: list[Path] = field(default_factory=list)
     cancelled: bool = False
+
+    @property
+    def written(self) -> list[Path]:
+        return [item.output for item in self.items if item.output is not None]
+
+    @property
+    def failed(self) -> list[tuple[Path, str]]:
+        return [(item.source, item.error) for item in self.items if item.error]
 
 
 def image_files(folder: Path) -> list[Path]:
@@ -35,9 +63,37 @@ def output_path(source: Path, output_folder: Path, extension: str | None, suffix
     return output_folder / f"{source.stem}{suffix}{extension or source.suffix.lower()}"
 
 
+def process_one(source: Path, steps: list[RecipeStep], output_folder: Path, extension: str | None, suffix: str,
+                save: bool, measure_job: MeasureJob | None, inspect_job: InspectJob | None) -> ItemResult:
+    item = ItemResult(source)
+    image = load_image(source)
+    result = run_recipe(image, steps)[-1][1] if steps else image
+    if save:
+        destination = output_path(source, output_folder, extension, suffix)
+        if destination.resolve() == source.resolve():
+            raise ValueError("Output would overwrite the input file.")
+        if destination.suffix in (".jpg", ".jpeg") and result.ndim == 3 and result.shape[2] == 4:
+            destination = destination.with_suffix(".png")
+        save_image(destination, result)
+        item.output = destination
+    preview = result
+    if measure_job is not None:
+        item.measurement = measure(result, measure_job.settings, measure_job.calibration,
+                                   roi_from_region(measure_job.region, result.shape), intensity=image)
+        preview = draw_measurement(result, item.measurement)
+    if inspect_job is not None:
+        item.inspection = inspect(inspect_job.reference, result, inspect_job.settings, inspect_job.calibration,
+                                  roi_from_region(inspect_job.region, inspect_job.reference.shape))
+        preview = draw_inspection(preview, item.inspection)
+    item.thumbnail = thumbnail_png(preview)
+    return item
+
+
 def process_folder(steps: list[RecipeStep], files: list[Path], output_folder: Path, extension: str | None,
-                   suffix: str, cancel: Event | None = None, progress=None) -> BatchReport:
-    """Qt-independent batch loop; one broken file never stops the batch."""
+                   suffix: str, cancel: Event | None = None, progress: Callable[[int, Path], None] | None = None,
+                   measure_job: MeasureJob | None = None, inspect_job: InspectJob | None = None,
+                   save_images: bool = True, write_report: bool = False, language: str = "en") -> BatchReport:
+    """Run the batch; see the module docstring."""
     report = BatchReport()
     output_folder.mkdir(parents=True, exist_ok=True)
     for index, source in enumerate(files):
@@ -47,154 +103,14 @@ def process_folder(steps: list[RecipeStep], files: list[Path], output_folder: Pa
         if progress is not None:
             progress(index, source)
         try:
-            image = load_image(source)
-            result = run_recipe(image, steps)[-1][1]
-            destination = output_path(source, output_folder, extension, suffix)
-            if destination.resolve() == source.resolve():
-                raise ValueError("Output would overwrite the input file.")
-            if destination.suffix in (".jpg", ".jpeg") and result.ndim == 3 and result.shape[2] == 4:
-                destination = destination.with_suffix(".png")
-            save_image(destination, result)
-            report.written.append(destination)
+            report.items.append(process_one(source, steps, output_folder, extension, suffix, save_images,
+                                            measure_job, inspect_job))
         except Exception as exc:  # report and continue with the next file
             LOGGER.warning("Batch item failed: %s (%s)", source, exc)
-            report.failed.append((source, str(exc)))
+            report.items.append(ItemResult(source, error=str(exc) or type(exc).__name__))
+    if write_report and report.items:
+        calibration = (measure_job.calibration if measure_job else inspect_job.calibration if inspect_job else Calibration())
+        context = ReportContext(list(steps), calibration, measure_job is not None, inspect_job is not None,
+                                inspect_job.reference_name if inspect_job else "", language)
+        report.report_files = write_reports(output_folder, report.items, context)
     return report
-
-
-class _Signals(QObject):
-    progress = Signal(int, str)
-    finished = Signal(object)
-
-
-class _BatchWorker(QRunnable):
-    def __init__(self, steps, files, output_folder, extension, suffix, cancel):
-        super().__init__()
-        self.args = (steps, files, output_folder, extension, suffix, cancel)
-        self.signals = _Signals()
-
-    def run(self):
-        steps, files, output_folder, extension, suffix, cancel = self.args
-        try:
-            report = process_folder(steps, files, output_folder, extension, suffix, cancel,
-                                    lambda index, path: self.signals.progress.emit(index, path.name))
-        except Exception as exc:
-            LOGGER.exception("Batch failed")
-            report = BatchReport(failed=[(output_folder, str(exc))])
-        self.signals.finished.emit(report)
-
-
-class BatchDialog(QDialog):
-    """Choose folders and run a recipe on every supported image inside one."""
-
-    def __init__(self, parent: QWidget, steps: list[RecipeStep], language: str, start_folder: Path):
-        super().__init__(parent)
-        self.steps = steps
-        self.language = language
-        self.cancel_event = Event()
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(1)
-        self.running = False
-        self.setWindowTitle(self.t("Batch process"))
-        self.setMinimumWidth(560)
-        layout = QVBoxLayout(self)
-        summary = QLabel(self.t("Apply {count} recipe steps to every image in a folder. Originals are never modified.").format(count=len(steps)))
-        summary.setWordWrap(True)
-        layout.addWidget(summary)
-        form = QFormLayout()
-        self.input_edit, input_row = self._folder_row(start_folder)
-        self.output_edit, output_row = self._folder_row(start_folder / "prismovex_output")
-        form.addRow(self.t("Input folder"), input_row)
-        form.addRow(self.t("Output folder"), output_row)
-        self.format_combo = QComboBox()
-        for label, extension in FORMATS:
-            self.format_combo.addItem(self.t(label), extension)
-        form.addRow(self.t("Format"), self.format_combo)
-        self.suffix_edit = QLineEdit("_processed")
-        form.addRow(self.t("File name suffix"), self.suffix_edit)
-        layout.addLayout(form)
-        self.progress = QProgressBar()
-        self.progress.setVisible(False)
-        layout.addWidget(self.progress)
-        self.status = QLabel("")
-        self.status.setObjectName("muted")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.buttons = QDialogButtonBox()
-        self.start_button = self.buttons.addButton(self.t("Start"), QDialogButtonBox.AcceptRole)
-        self.close_button = self.buttons.addButton(self.t("Done"), QDialogButtonBox.RejectRole)
-        self.start_button.setObjectName("primary")
-        self.start_button.clicked.connect(self.start)
-        self.close_button.clicked.connect(self.close_or_cancel)
-        layout.addWidget(self.buttons)
-
-    def t(self, text: str) -> str:
-        return translate(text, self.language)
-
-    def _folder_row(self, folder: Path):
-        row = QWidget()
-        box = QHBoxLayout(row)
-        box.setContentsMargins(0, 0, 0, 0)
-        edit = QLineEdit(str(folder))
-        browse = QPushButton(self.t("Browse…"))
-        browse.clicked.connect(lambda: self._browse(edit))
-        box.addWidget(edit, 1)
-        box.addWidget(browse)
-        return edit, row
-
-    def _browse(self, edit: QLineEdit):
-        folder = QFileDialog.getExistingDirectory(self, self.t("Choose folder"), edit.text())
-        if folder:
-            edit.setText(folder)
-
-    def start(self):
-        source = Path(self.input_edit.text().strip())
-        target = Path(self.output_edit.text().strip())
-        if not source.is_dir():
-            QMessageBox.warning(self, self.t("Batch process"), self.t("Choose an existing input folder."))
-            return
-        files = image_files(source)
-        if not files:
-            QMessageBox.warning(self, self.t("Batch process"), self.t("The input folder has no supported images."))
-            return
-        self.running = True
-        self.cancel_event.clear()
-        self.progress.setRange(0, len(files))
-        self.progress.setValue(0)
-        self.progress.setVisible(True)
-        self.start_button.setEnabled(False)
-        self.close_button.setText(self.t("Cancel"))
-        worker = _BatchWorker(self.steps, files, target, self.format_combo.currentData(), self.suffix_edit.text(), self.cancel_event)
-        worker.signals.progress.connect(self._progress)
-        worker.signals.finished.connect(self._finished)
-        self.pool.start(worker)
-
-    def _progress(self, index: int, name: str):
-        self.progress.setValue(index)
-        self.status.setText(self.t("Processing {name}…").format(name=name))
-
-    def _finished(self, report: BatchReport):
-        self.running = False
-        self.progress.setValue(self.progress.maximum())
-        self.start_button.setEnabled(True)
-        self.close_button.setText(self.t("Done"))
-        text = self.t("{written} images written, {failed} failed.").format(written=len(report.written), failed=len(report.failed))
-        if report.cancelled:
-            text = self.t("Cancelled.") + " " + text
-        if report.failed:
-            text += "\n" + "\n".join(f"• {path.name}: {self.t(error)}" for path, error in report.failed[:5])
-        self.status.setText(text)
-        self.report = report
-
-    def close_or_cancel(self):
-        if self.running:
-            self.cancel_event.set()
-            self.status.setText(self.t("Cancelling after the current image…"))
-        else:
-            self.reject()
-
-    def reject(self):
-        if self.running:
-            self.cancel_event.set()
-            self.pool.waitForDone()
-        super().reject()

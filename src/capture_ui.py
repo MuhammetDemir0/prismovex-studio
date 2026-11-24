@@ -50,6 +50,18 @@ def main():
         window.language_combo.setCurrentIndex(1)
     if "--light" in sys.argv:
         window.theme_combo.setCurrentIndex(1)
+    if scenario == "welcome" or scenario.startswith("solution:"):
+        if scenario != "welcome":
+            window.start_solution(scenario.split(":", 1)[1])
+            settle(app, window, 1.0)
+            window.analysis_pool.waitForDone(30000)
+            settle(app, window, 1.5)
+        app.processEvents()
+        window.grab().save(str(output))
+        print(output)
+        window.document.mark_saved()
+        window.close()
+        return
     sample, steps, mode, group = SCENARIOS[scenario]
     window.open_path(str(ROOT / "samples" / sample))
     for key, params, apply in steps:

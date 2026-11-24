@@ -76,21 +76,73 @@ def resolve_parameters(key: str, values: dict[str, Any] | None = None) -> dict[s
     return params
 
 
+Roi = tuple[int, int, int, int]       # x, y, width, height in pixels of the input image
+
+
+def _channels(image: np.ndarray) -> int:
+    return 1 if image.ndim == 2 else image.shape[2]
+
+
+def _to_channels(image: np.ndarray, channels: int) -> np.ndarray:
+    """Promote gray → BGR → BGRA (opaque) without losing information."""
+    if _channels(image) == channels:
+        return image
+    if channels == 3:
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    color = image if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    return np.dstack((color, np.full(color.shape[:2], 255, np.uint8)))
+
+
+def clip_roi(roi: Roi | None, shape: tuple[int, ...]) -> Roi | None:
+    """Clip a rectangle to the image; None when it is missing or smaller than 2×2."""
+    if roi is None:
+        return None
+    x, y, w, h = (int(round(value)) for value in roi)
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(shape[1], x + w), min(shape[0], y + h)
+    return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 2 and y1 - y0 >= 2 else None
+
+
+def composite_roi(before: np.ndarray, after: np.ndarray, roi: Roi) -> np.ndarray:
+    """Keep ``before`` outside ``roi`` and ``after`` inside it.
+
+    Both images are promoted to the richer pixel format (gray < BGR < BGRA) so
+    neither the processed region nor the untouched surroundings lose data.
+    """
+    channels = max(_channels(before), _channels(after))
+    out = _to_channels(before, channels).copy()
+    x, y, w, h = roi
+    out[y:y + h, x:x + w] = _to_channels(after, channels)[y:y + h, x:x + w]
+    return out
+
+
 def run_operation(image: np.ndarray, key: str, values: dict[str, Any] | None = None,
-                  original: np.ndarray | None = None) -> OperationResult:
-    """Validate, run the handler and validate its output. The input is never modified."""
+                  original: np.ndarray | None = None, roi: Roi | None = None) -> OperationResult:
+    """Validate, run the handler and validate its output. The input is never modified.
+
+    With a region of interest the tool runs on the whole image (so filters see
+    real neighbors at the region edge) and only the region is replaced. Tools
+    that change the image size ignore the region and say so in ``info``.
+    """
     validate_image(image)
     params = resolve_parameters(key, values)
     result = HANDLERS[key](image, params, Context(original=original))
     if isinstance(result, np.ndarray):
         result = OperationResult(result)
     validate_image(result.image)
-    return OperationResult(np.ascontiguousarray(result.image), dict(result.info))
+    output, info = result.image, dict(result.info)
+    region = clip_roi(roi, image.shape)
+    if region is not None:
+        if output.shape[:2] == image.shape[:2]:
+            output = composite_roi(image, output, region)
+        else:
+            info = {"message": "The region of interest was ignored because this tool changes the image size."}
+    return OperationResult(np.ascontiguousarray(output), info)
 
 
 def apply_operation(image: np.ndarray, key: str, values: dict[str, Any] | None = None,
-                    original: np.ndarray | None = None) -> np.ndarray:
-    return run_operation(image, key, values, original).image
+                    original: np.ndarray | None = None, roi: Roi | None = None) -> np.ndarray:
+    return run_operation(image, key, values, original, roi).image
 
 
 def transfer_curve(image: np.ndarray, key: str, values: dict[str, Any] | None = None) -> np.ndarray | None:

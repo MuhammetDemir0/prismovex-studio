@@ -5,8 +5,7 @@ __pycache__/
 .idea/
 .vscode/
 
-# Build outputs (the EXE and the ZIP exceed GitHub's 100 MB file limit;
-# publish them as release assets instead of committing them)
+# Build outputs: publish the EXE and the submission ZIP as release assets instead
 build/
 dist/
 *.zip

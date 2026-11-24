@@ -9,10 +9,31 @@ from typing import Any, Callable
 
 import numpy as np
 
-from engine import resolve_parameters, run_operation, validate_image
+from engine import Roi, clip_roi, resolve_parameters, run_operation, validate_image
 
 RECIPE_FORMAT = "prismovex.recipe"
-RECIPE_VERSION = 1
+RECIPE_VERSION = 2                      # v2 adds an optional region per step
+READABLE_VERSIONS = (1, 2)
+# A region stored as fractions of the image it was applied to (x, y, width, height),
+# so a recipe keeps working on images of another resolution.
+Region = tuple[float, float, float, float]
+
+
+def region_from_roi(roi: Roi | None, shape: tuple[int, ...]) -> Region | None:
+    roi = clip_roi(roi, shape)
+    if roi is None:
+        return None
+    height, width = shape[:2]
+    x, y, w, h = roi
+    return (x / width, y / height, w / width, h / height)
+
+
+def roi_from_region(region: Region | None, shape: tuple[int, ...]) -> Roi | None:
+    if region is None:
+        return None
+    height, width = shape[:2]
+    fx, fy, fw, fh = region
+    return clip_roi((round(fx * width), round(fy * height), round(fw * width), round(fh * height)), shape)
 
 
 @dataclass(frozen=True)
@@ -23,12 +44,14 @@ class HistoryStep:
     params: dict[str, Any]
     image: np.ndarray
     info: dict[str, Any] = field(default_factory=dict)
+    region: Region | None = None
 
 
 @dataclass(frozen=True)
 class RecipeStep:
     key: str
     params: dict[str, Any]
+    region: Region | None = None
 
 
 def _frozen(image: np.ndarray) -> np.ndarray:
@@ -79,17 +102,18 @@ class ImageDocument:
         self._pruned = []
         self._saved_cursor_token = None
 
-    def commit(self, key: str, params: dict[str, Any], image: np.ndarray, info: dict[str, Any] | None = None) -> None:
+    def commit(self, key: str, params: dict[str, Any], image: np.ndarray, info: dict[str, Any] | None = None,
+               region: Region | None = None) -> None:
         if self.current is None:
             raise ValueError("Open an image before applying an operation.")
-        step = HistoryStep(key, dict(params), _frozen(image), dict(info or {}))
+        step = HistoryStep(key, dict(params), _frozen(image), dict(info or {}), region)
         self.history = self.history[:self.cursor + 1]
         self.history.append(step)
         self.cursor = len(self.history) - 1
         memory = sum(item.image.nbytes for item in self.history)
         while len(self.history) > self.max_states or (memory > self.max_bytes and len(self.history) > 2):
             removed = self.history.pop(1)
-            self._pruned.append(RecipeStep(removed.key, removed.params))
+            self._pruned.append(RecipeStep(removed.key, removed.params, removed.region))
             memory -= removed.image.nbytes
             self.cursor -= 1
 
@@ -124,14 +148,14 @@ class ImageDocument:
         if self.cursor == 0:
             return []
         # Pruned steps happened between the original and history[1].
-        return list(self._pruned) + [RecipeStep(step.key, step.params) for step in self.history[1:self.cursor + 1]]
+        return list(self._pruned) + [RecipeStep(step.key, step.params, step.region) for step in self.history[1:self.cursor + 1]]
 
 
 # --------------------------------------------------------------------------- recipes
 
 def recipe_to_json(steps: list[RecipeStep]) -> str:
     payload = {"format": RECIPE_FORMAT, "version": RECIPE_VERSION,
-               "steps": [{"operation": step.key, "parameters": step.params} for step in steps]}
+               "steps": [_step_to_dict(step) for step in steps]}
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
@@ -143,7 +167,7 @@ def recipe_from_json(text: str) -> list[RecipeStep]:
         raise ValueError("The recipe file is not valid JSON.") from exc
     if not isinstance(payload, dict) or payload.get("format") != RECIPE_FORMAT:
         raise ValueError("This file is not a Prismovex recipe.")
-    if payload.get("version") != RECIPE_VERSION:
+    if payload.get("version") not in READABLE_VERSIONS:
         raise ValueError("This recipe was made by an unsupported version.")
     raw_steps = payload.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
@@ -153,8 +177,27 @@ def recipe_from_json(text: str) -> list[RecipeStep]:
         if not isinstance(raw, dict) or not isinstance(raw.get("parameters", {}), dict):
             raise ValueError("The recipe has an invalid step.")
         key = raw.get("operation")
-        steps.append(RecipeStep(key, resolve_parameters(key, raw.get("parameters", {}))))
+        steps.append(RecipeStep(key, resolve_parameters(key, raw.get("parameters", {})), _parse_region(raw.get("roi"))))
     return steps
+
+
+def _step_to_dict(step: RecipeStep) -> dict[str, Any]:
+    data: dict[str, Any] = {"operation": step.key, "parameters": step.params}
+    if step.region is not None:
+        data["roi"] = [round(value, 6) for value in step.region]
+    return data
+
+
+def _parse_region(raw) -> Region | None:
+    if raw is None:
+        return None
+    if (not isinstance(raw, list) or len(raw) != 4
+            or not all(isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1 for value in raw)):
+        raise ValueError("The recipe has an invalid step.")
+    fx, fy, fw, fh = (float(value) for value in raw)
+    if fw <= 0 or fh <= 0 or fx + fw > 1.000001 or fy + fh > 1.000001:
+        raise ValueError("The recipe has an invalid step.")
+    return (fx, fy, fw, fh)
 
 
 def run_recipe(image: np.ndarray, steps: list[RecipeStep],
@@ -166,7 +209,7 @@ def run_recipe(image: np.ndarray, steps: list[RecipeStep],
     for index, step in enumerate(steps):
         if progress is not None and progress(index) is False:
             raise InterruptedError("Cancelled")
-        result = run_operation(current, step.key, step.params, original=original)
+        result = run_operation(current, step.key, step.params, original=original, roi=roi_from_region(step.region, current.shape))
         current = result.image
         outputs.append((step, current, result.info))
     return outputs

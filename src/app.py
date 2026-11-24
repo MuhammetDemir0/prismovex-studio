@@ -12,20 +12,24 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from batch import BatchDialog
+from batch import InspectJob, MeasureJob
+from batch_dialog import BatchDialog
 from catalog import BY_KEY, GROUPS, OPERATIONS
 from diagnostics import LOGGER, install_exception_hooks, log_directory, setup_logging
 from document import ImageDocument, recipe_from_json, recipe_to_json, run_recipe
 from engine import channel_histograms, histogram, is_point_operation, load_image, run_operation, save_image, transfer_curve
 from i18n import translate
+from presets import SOLUTIONS
 from ui_components import (
     LIGHT_STYLE, STYLE, CurveView, HistogramView, ImageView, ParameterPanel, SplitView,
 )
 from version import APP_NAME, APP_VERSION
+from workbench import InspectPanel, MeasurePanel, QualityPanel, WelcomePage
+from workflows import WorkflowMixin
 
 ASSET_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 VIEW_MODES = (("compare", "Compare", "Ctrl+1"), ("split", "Split", "Ctrl+2"),
@@ -34,9 +38,9 @@ SAVE_FILTERS = (("PNG (*.png)", ".png"), ("JPEG (*.jpg)", ".jpg"), ("TIFF (*.tif
                 ("WebP (*.webp)", ".webp"), ("BMP (*.bmp)", ".bmp"))
 
 
-def preview_job(image, key, params, original):
+def preview_job(image, key, params, original, roi=None):
     """Run in a worker thread: the operation and, for point operations, its curve."""
-    result = run_operation(image, key, params, original=original)
+    result = run_operation(image, key, params, original=original, roi=roi)
     return result, transfer_curve(image, key, params) if is_point_operation(key) else None
 
 
@@ -63,7 +67,7 @@ class Task(QRunnable):
         self.signals.finished.emit(self.tag, result, "")
 
 
-class MainWindow(QMainWindow):
+class MainWindow(WorkflowMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.language = "en"
@@ -99,6 +103,7 @@ class MainWindow(QMainWindow):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.timeout.connect(self.run_preview)
         self.setAcceptDrops(True)
+        self._init_workflows()
         self._size_window()
         self._make_ui()
         self._make_shortcuts()
@@ -152,6 +157,9 @@ class MainWindow(QMainWindow):
             button.setObjectName(name)
         button.clicked.connect(callback)
         return button
+
+    def make_task(self, tag, function: Callable[[], Any]) -> Task:
+        return Task(tag, function)
 
     # ------------------------------------------------------------------ layout
     def _make_ui(self):
@@ -326,6 +334,13 @@ class MainWindow(QMainWindow):
         self.recipe_menu = QMenu(self)
         self.save_recipe_action = self.recipe_menu.addAction("Save recipe…", self.save_recipe)
         self.load_recipe_action = self.recipe_menu.addAction("Apply recipe…", self.load_recipe)
+        self.recipe_menu.addSeparator()
+        self.solutions_menu = self.recipe_menu.addMenu("Built-in solutions")
+        self.solution_actions = {}
+        for solution in SOLUTIONS:
+            if solution.steps or solution.analysis or solution.inspection:
+                self.solution_actions[solution.key] = self.solutions_menu.addAction(
+                    solution.title, lambda key=solution.key: self.apply_solution(key))
         self.recipe_button.setMenu(self.recipe_menu)
         history_head.addWidget(self.recipe_button)
         history_layout.addLayout(history_head)
@@ -398,6 +413,15 @@ class MainWindow(QMainWindow):
             button.setCheckable(True)
             self.view_buttons[mode] = button
             view_bar.addWidget(button)
+        view_bar.addSpacing(14)
+        self.roi_button = QPushButton()
+        self.roi_button.setObjectName("viewMode")
+        self.roi_button.setCheckable(True)
+        self.roi_button.toggled.connect(self.toggle_roi_mode)
+        self.clear_roi_button = self._button("×", self.clear_roi, name="quiet")
+        self.clear_roi_button.setFixedWidth(30)
+        view_bar.addWidget(self.roi_button)
+        view_bar.addWidget(self.clear_roi_button)
         view_bar.addStretch()
         self.zoom_out_button = self._button("−", lambda: self.zoom_both(1 / 1.25), name="quiet")
         self.zoom_label = QLabel("—")
@@ -436,17 +460,34 @@ class MainWindow(QMainWindow):
             view.zoom_changed.connect(self._zoom_changed)
         for view in self.views.values():
             view.viewport_moved.connect(self._sync_pan)
-        layout.addWidget(self.panel_splitter, 1)
+            view.roi_drawn.connect(self.on_roi_drawn)
+            view.line_drawn.connect(self.on_line_drawn)
+        self.welcome = WelcomePage()
+        self.welcome.solution_chosen.connect(self.start_solution)
+        self.welcome.open_requested.connect(self.open_image)
+        self.stage = QStackedWidget()
+        self.stage.addWidget(self.welcome)
+        self.stage.addWidget(self.panel_splitter)
+        self.workspace_splitter = QSplitter(Qt.Vertical)
+        self.workspace_splitter.setChildrenCollapsible(False)
+        self.workspace_splitter.addWidget(self.stage)
+        layout.addWidget(self.workspace_splitter, 1)
 
         hist_card = QFrame()
         hist_card.setObjectName("card")
         hist_card.setProperty("section", "histogram")
         hist_layout = QVBoxLayout(hist_card)
         hist_layout.setContentsMargins(10, 6, 10, 6)
-        hist_head = QHBoxLayout()
+        dock_head = QHBoxLayout()
         self.hist_label = QLabel()
         self.hist_label.setObjectName("eyebrow")
-        hist_head.addWidget(self.hist_label)
+        dock_head.addWidget(self.hist_label)
+        dock_head.addStretch()
+        hist_layout.addLayout(dock_head)
+        histogram_tab = QWidget()
+        histogram_layout = QVBoxLayout(histogram_tab)
+        histogram_layout.setContentsMargins(0, 4, 0, 0)
+        hist_head = QHBoxLayout()
         hist_head.addStretch()
         self.hist_mode = QComboBox()
         self.hist_mode.addItem("Luminance", "Luminance")
@@ -456,19 +497,40 @@ class MainWindow(QMainWindow):
         self.hist_log.setObjectName("muted")
         self.hist_log.toggled.connect(lambda checked: self.histogram_view.set_log_scale(checked))
         self.hist_toggle = self._button("Hide", self.toggle_histogram, name="quiet")
-        for widget in (self.hist_mode, self.hist_log, self.hist_toggle):
+        dock_head.addWidget(self.hist_toggle)
+        for widget in (self.hist_mode, self.hist_log):
             hist_head.addWidget(widget)
-        hist_layout.addLayout(hist_head)
-        self.hist_body = QWidget()
-        body = QHBoxLayout(self.hist_body)
-        body.setContentsMargins(0, 0, 0, 0)
+        histogram_layout.addLayout(hist_head)
+        body = QHBoxLayout()
         self.histogram_view = HistogramView()
         self.curve_view = CurveView()
         body.addWidget(self.histogram_view, 1)
         body.addWidget(self.curve_view)
-        self.hist_body.setFixedHeight(128)
-        hist_layout.addWidget(self.hist_body)
-        layout.addWidget(hist_card)
+        histogram_layout.addLayout(body, 1)
+        self.measure_panel = MeasurePanel()
+        self.inspect_panel = InspectPanel()
+        self.quality_panel = QualityPanel()
+        self.measure_panel.measure_requested.connect(self.run_measure)
+        self.measure_panel.export_requested.connect(self.export_measurement)
+        self.measure_panel.draw_scale_requested.connect(self.start_scale_line)
+        self.measure_panel.object_selected.connect(self.highlight_object)
+        self.inspect_panel.load_reference.connect(self.load_reference)
+        self.inspect_panel.use_original.connect(self.use_original_reference)
+        self.inspect_panel.inspect_requested.connect(self.run_inspection)
+        self.inspect_panel.difference_toggled.connect(self.toggle_difference)
+        self.inspect_panel.defect_selected.connect(self.highlight_defect)
+        self.bottom_tabs = QTabWidget()
+        self.tab_widgets = {"histogram": histogram_tab, "measure": self.measure_panel,
+                            "inspect": self.inspect_panel, "quality": self.quality_panel}
+        for widget in self.tab_widgets.values():
+            self.bottom_tabs.addTab(widget, "")
+        self.bottom_tabs.currentChanged.connect(lambda _index: self.update_quality())
+        self.hist_body = self.bottom_tabs
+        hist_layout.addWidget(self.bottom_tabs, 1)
+        hist_card.setMinimumHeight(190)
+        self.workspace_splitter.addWidget(hist_card)
+        self.workspace_splitter.setStretchFactor(0, 1)
+        self.workspace_splitter.setSizes([520, 300])
         self.status = QLabel()
         self.status.setObjectName("muted")
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -481,7 +543,7 @@ class MainWindow(QMainWindow):
             (("Ctrl+O",), self.open_image), (("Ctrl+W",), self.close_image), (("Ctrl+S",), self.save_result),
             (("Ctrl+Z",), self.undo), (("Ctrl+Y", "Ctrl+Shift+Z"), self.redo), (("Ctrl+Return", "Ctrl+Enter"), self.apply_current),
             (("Ctrl+0",), self.fit_both), (("Ctrl+=", "Ctrl++"), lambda: self.zoom_both(1.25)), (("Ctrl+-",), lambda: self.zoom_both(1 / 1.25)),
-            (("Ctrl+F",), self.focus_search), (("Ctrl+B",), self.open_batch), (("Escape",), self.cancel_preview), (("F1",), self.show_about),
+            (("Ctrl+F",), self.focus_search), (("Ctrl+B",), self.open_batch), (("Escape",), self.escape), (("F1",), self.show_about),
         ) + tuple(((shortcut,), lambda mode=mode: self.set_view_mode(mode)) for mode, _label, shortcut in VIEW_MODES)
         for keys, callback in bindings:
             action = QAction(self)
@@ -489,6 +551,16 @@ class MainWindow(QMainWindow):
             action.setShortcutContext(Qt.WindowShortcut)
             action.triggered.connect(callback)
             self.addAction(action)
+
+    def escape(self):
+        """Esc leaves a drawing mode first, then discards a preview."""
+        if any(view.tool_mode != "pan" for view in self.views.values()):
+            self.roi_button.setChecked(False)
+            for view in self.views.values():
+                view.set_tool_mode("pan")
+            self.set_status("Drawing cancelled.")
+            return
+        self.cancel_preview()
 
     def focus_search(self):
         self.tool_search.setFocus()
@@ -555,7 +627,17 @@ class MainWindow(QMainWindow):
         self.zoom_in_button.setToolTip(t("Zoom in") + " (Ctrl++)")
         self.zoom_out_button.setToolTip(t("Zoom out") + " (Ctrl+-)")
         self.actual_size_button.setToolTip(t("Actual pixels (100%)"))
-        self.hist_label.setText(t("HISTOGRAM"))
+        self.hist_label.setText(t("ANALYSIS"))
+        for index, label in enumerate(("Histogram", "Measure", "Inspect", "Quality")):
+            self.bottom_tabs.setTabText(index, t(label))
+        self.roi_button.setText(t("ROI"))
+        self.roi_button.setToolTip(t("Draw a region of interest: tools, measurements and inspection use only that area"))
+        self.clear_roi_button.setToolTip(t("Clear the region of interest"))
+        self.solutions_menu.setTitle(t("Built-in solutions"))
+        for key, action in self.solution_actions.items():
+            action.setText(t(next(item.title for item in SOLUTIONS if item.key == key)))
+        for panel in (self.measure_panel, self.inspect_panel, self.quality_panel, self.welcome):
+            panel.set_language(self.language)
         self.hist_mode.setItemText(0, t("Luminance"))
         self.hist_mode.setItemText(1, t("RGB channels"))
         self.hist_log.setText(t("Log scale"))
@@ -626,6 +708,7 @@ class MainWindow(QMainWindow):
         if key == self.current_key and key is not None:
             return
         self.current_key = key
+        self._point_index = 0
         op = BY_KEY[key] if key else None
         self.param_panel.build(op)
         self.param_scroll.setVisible(bool(op and op.parameters))
@@ -668,7 +751,8 @@ class MainWindow(QMainWindow):
             return
         serial, key, params = self.preview_serial, self.current_key, self.parameters()
         image, original = self.current, self.document.original
-        task = Task(("preview", serial, key, params), lambda: self.processor(image, key, params, original))
+        roi = self.roi if self.roi_shape == image.shape[:2] else None
+        task = Task(("preview", serial, key, params), lambda: self.processor(image, key, params, original, roi))
         task.signals.finished.connect(self.preview_done)
         self.preview_worker_serial = serial
         self.pool.start(task)
@@ -729,7 +813,9 @@ class MainWindow(QMainWindow):
         self.set_status("Applying operation…")
 
     def _commit_operation(self, key, params, image, info):
-        self.document.commit(key, params, image, info)
+        before = self.current
+        region = self.current_region(before.shape) if image.shape[:2] == before.shape[:2] else None
+        self.document.commit(key, params, image, info, region)
         self.last_info = info
         self._discard_preview()
         self.refresh()
@@ -826,6 +912,7 @@ class MainWindow(QMainWindow):
             return
         self._discard_preview()
         self.document.open(image, path)
+        self._reset_workflows()
         self.last_info = {}
         for view in (*self.views.values(), self.split_view):
             view.fit_mode = True
@@ -841,6 +928,7 @@ class MainWindow(QMainWindow):
             return
         self._discard_preview()
         self.document.close()
+        self._reset_workflows()
         self.active_panel = "Result"
         self.tool_search.clear()
         self.tree.setCurrentItem(None)
@@ -981,15 +1069,30 @@ class MainWindow(QMainWindow):
     def open_batch(self):
         steps = self.document.recipe() if self.document.history else []
         if not steps:
-            answer = QMessageBox.question(self, self.t("Batch process"),
-                                          self.t("There is no applied step to reuse. Load a recipe file instead?"))
-            if answer != QMessageBox.Yes:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Question)
+            box.setWindowTitle(self.t("Batch process"))
+            box.setText(self.t("There is no applied step to reuse."))
+            box.setInformativeText(self.t("Load a recipe file, or continue to only measure or inspect the images."))
+            load = box.addButton(self.t("Load recipe…"), QMessageBox.AcceptRole)
+            proceed = box.addButton(self.t("Continue"), QMessageBox.AcceptRole)
+            box.addButton(self.t("Cancel"), QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is load:
+                steps = self._read_recipe()
+                if not steps:
+                    return
+            elif box.clickedButton() is not proceed:
                 return
-            steps = self._read_recipe()
-            if not steps:
-                return
+        calibration = self.measure_panel.calibration()
+        region = self.current_region(self.current.shape) if self.current is not None else None
+        measure_job = MeasureJob(self.measure_panel.settings(), calibration, region)
+        inspect_job = None
+        if self.reference is not None:
+            inspect_job = InspectJob(self.reference, self.inspect_panel.settings(), calibration,
+                                     self.current_region(self.reference.shape), self.reference_name)
         folder = self.document.path.parent if self.document.path else Path.home()
-        BatchDialog(self, steps, self.language, folder).exec()
+        BatchDialog(self, steps, self.language, folder, measure_job, inspect_job).exec()
 
     # ------------------------------------------------------------------ views
     def set_view_mode(self, mode: str):
@@ -1059,11 +1162,6 @@ class MainWindow(QMainWindow):
         self.active_panel = "Original" if name == "Original" else "Result"
         self.refresh_histogram()
 
-    def pick_point(self, _name: str, fx: float, fy: float):
-        op = BY_KEY.get(self.current_key) if self.current_key else None
-        if op is not None and op.picks_point and self.current is not None:
-            self.param_panel.set_values({"seed_x": round(fx * 100, 1), "seed_y": round(fy * 100, 1)})
-
     def show_pixel(self, name: str, x: int, y: int):
         """Read the hovered pixel; when both panels have the same size, show both values."""
         images = {"Original": self.document.original, "Result": self.shown}
@@ -1099,11 +1197,12 @@ class MainWindow(QMainWindow):
         self.refresh_histogram()
         self.refresh_history()
         self.refresh_controls()
+        self.sync_workflow_overlays()
 
     def refresh_images(self):
         shown = self.shown
         self.views["Original"].set_image(self.document.original)
-        self.views["Result"].set_image(shown)
+        self.views["Result"].set_image(self.display_override if self.display_override is not None else shown)
         if self.view_mode == "split":
             self.split_view.set_images(self.document.original, shown)
         for name, image in (("Original", self.document.original), ("Result", shown), ("Split", shown)):
@@ -1146,6 +1245,10 @@ class MainWindow(QMainWindow):
 
     def refresh_controls(self):
         has_image = self.document.original is not None
+        self.stage.setCurrentIndex(1 if has_image else 0)
+        self.roi_button.setEnabled(has_image)
+        self.clear_roi_button.setEnabled(self.roi is not None)
+        self.solutions_menu.setEnabled(has_image)
         preview_active = self.preview is not None or self.preview_pending
         updating = self.preview_pending and has_image
         for name in ("Result", "Split"):

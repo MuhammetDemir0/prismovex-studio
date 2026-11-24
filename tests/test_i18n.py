@@ -8,13 +8,17 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
+from analysis import SOURCES  # noqa: E402
 from catalog import GROUPS, OPERATIONS  # noqa: E402
 from i18n import NAMES, TR  # noqa: E402
+from presets import SOLUTIONS  # noqa: E402
 
-# Literal patterns that reach the user: t("…"), translate("…"), status templates,
-# raised ValueErrors, operation info messages and labels passed through t(label).
+# Literal patterns that reach the user: t("…") and t('…') (inside f-strings),
+# translate("…"), status templates, raised ValueErrors, operation info messages
+# and labels passed through t(label).
 PATTERNS = (
     r'\bt\("([^"]+)"\)',
+    r"\bt\('([^']+)'\)",
     r'translate\("([^"]+)"',
     r'set_status\(\s*"([^"]+)"',
     r'raise ValueError\("([^"]+)"\)',
@@ -28,7 +32,8 @@ INDIRECT = {
     "Open image", "Batch…", "Close image", "Save result", "Fit both", "Reset", "Compare", "Split",
     "Original only", "Result only", "Same as input", "Gray", "Color", "BGRA", "Luminance", "RGB channels",
     "RGB CHANNELS · ORIGINAL", "RGB CHANNELS · RESULT", "LUMINANCE · ORIGINAL vs RESULT",
-}
+    "Histogram", "Measure", "Inspect", "Quality", "top-left", "top-right", "bottom-right", "bottom-left",
+} | set(SOURCES) | {text for item in SOLUTIONS for text in (item.title, item.sector, item.description)}
 
 
 def catalogue_strings() -> set[str]:

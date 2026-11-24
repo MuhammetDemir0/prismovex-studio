@@ -40,8 +40,13 @@ class Operation:
     group: str
     explanation: str
     parameters: tuple[Parameter, ...] = ()
-    # Operations with a seed point can take it from a click on the image.
-    picks_point: bool = False
+    # (x, y) parameter pairs in percent of the image size that a click on the
+    # image can fill, in order (a seed point, or the four corners of a page).
+    point_params: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def picks_point(self) -> bool:
+        return bool(self.point_params)
 
 
 def num(name, label, default, minimum, maximum, step=1, kind="int", when=()):
@@ -192,7 +197,8 @@ OPERATIONS = (
         *threshold_choice(), num("min_area", "Minimum area (px)", 10, 1, 1000000))),
     Operation("region_grow", "Region growing", "Segmentation", "Grow a region from a seed while luminance stays within the tolerance. Click an image to place the seed.", (
         real("seed_x", "Seed X (%)", 50, 0, 100, 0.5), real("seed_y", "Seed Y (%)", 50, 0, 100, 0.5),
-        num("tolerance", "Tolerance", 20, 0, 128), choice("connectivity", "Connectivity", "8", "8", "4")), picks_point=True),
+        num("tolerance", "Tolerance", 20, 0, 128), choice("connectivity", "Connectivity", "8", "8", "4")),
+        point_params=(("seed_x", "seed_y"),)),
     Operation("watershed", "Watershed", "Segmentation", "Marker-controlled watershed: Otsu mask, distance-transform markers and region boundaries.", (
         real("foreground", "Marker level", 0.7, 0.1, 0.95), flag("invert", "Dark objects", False))),
     # Chapter 6 / Color -------------------------------------------------------
@@ -214,6 +220,30 @@ OPERATIONS = (
         choice("palette", "Palette", "Turbo", "Turbo", "Viridis", "Inferno", "Jet", "Bone"),)),
     Operation("kmeans", "Lab color clusters", "Color processing", "Quantize colors with K-means in perceptual Lab space.", (
         num("clusters", "Color clusters", 5, 2, 12),)),
+    # Noise and restoration ----------------------------------------------------
+    Operation("add_noise", "Add noise", "Noise & restoration", "Add reproducible Gaussian or salt-and-pepper noise to test filters; the seed fixes the pattern.", (
+        choice("noise", "Noise type", "Gaussian", "Gaussian", "Salt & pepper"),
+        real("sigma", "Sigma", 20, 1, 80, 1, when=(("noise", ("Gaussian",)),)),
+        real("amount", "Amount (%)", 5, 0.5, 30, 0.5, when=(("noise", ("Salt & pepper",)),)),
+        num("seed", "Seed", 4360, 0, 9999))),
+    Operation("bilateral", "Bilateral filter", "Noise & restoration", "Edge-preserving smoothing: neighbors are weighted by distance and by similarity.", (
+        num("diameter", "Diameter (px)", 9, 3, 25), real("sigma_color", "Color sigma", 50, 5, 150, 1),
+        real("sigma_space", "Space sigma", 7, 1, 50, 1))),
+    Operation("nl_means", "Non-local means", "Noise & restoration", "Average similar patches from the neighborhood; strong denoising that keeps texture.", (
+        real("strength", "Strength h", 10, 1, 30, 0.5),)),
+    # Document digitization ----------------------------------------------------
+    Operation("perspective", "Perspective correction", "Document", "Map four corners to a flat rectangle. Click the corners on the image in order: top-left, top-right, bottom-right, bottom-left.", (
+        real("x1", "Top-left X (%)", 0, 0, 100, 0.1), real("y1", "Top-left Y (%)", 0, 0, 100, 0.1),
+        real("x2", "Top-right X (%)", 100, 0, 100, 0.1), real("y2", "Top-right Y (%)", 0, 0, 100, 0.1),
+        real("x3", "Bottom-right X (%)", 100, 0, 100, 0.1), real("y3", "Bottom-right Y (%)", 100, 0, 100, 0.1),
+        real("x4", "Bottom-left X (%)", 0, 0, 100, 0.1), real("y4", "Bottom-left Y (%)", 100, 0, 100, 0.1),
+        choice("output", "Output shape", "Measured", "Measured", "A4 portrait", "A4 landscape")),
+        point_params=(("x1", "y1"), ("x2", "y2"), ("x3", "y3"), ("x4", "y4"))),
+    Operation("deskew", "Deskew", "Document", "Estimate the text angle from horizontal projection profiles and rotate it level.", (
+        num("max_angle", "Search range (±°)", 15, 1, 45), choice("fill", "Fill", "White", "White", "Black", "Edge"))),
+    Operation("document_clean", "Document cleanup", "Document", "Divide by the estimated paper background to remove shadows; optionally binarize with Sauvola.", (
+        odd("background", "Background size (odd)", 51, 15, 151), choice("mode", "Mode", "Binary", "Binary", "Grayscale"),
+        real("k", "k", 0.15, 0.05, 0.5, when=(("mode", ("Binary",)),)))),
 )
 BY_KEY = {op.key: op for op in OPERATIONS}
 GROUPS = tuple(dict.fromkeys(op.group for op in OPERATIONS))
@@ -232,8 +262,9 @@ def validate_catalog(operations: tuple[Operation, ...] = OPERATIONS) -> None:
         names = {parameter.name for parameter in operation.parameters}
         if len(names) != len(operation.parameters) or "" in names:
             raise ValueError(f"Duplicate or empty parameter in {operation.key}")
-        if operation.picks_point and not {"seed_x", "seed_y"} <= names:
-            raise ValueError(f"{operation.key} picks a point but has no seed parameters")
+        for pair in operation.point_params:
+            if not set(pair) <= names:
+                raise ValueError(f"{operation.key} has point parameters that do not exist: {pair}")
         for parameter in operation.parameters:
             where = f"{operation.key}.{parameter.name}"
             if parameter.kind not in PARAMETER_KINDS:

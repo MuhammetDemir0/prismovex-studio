@@ -6,10 +6,11 @@ import math
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QLocale, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtCore import QLineF, QLocale, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsItem, QGraphicsPixmapItem, QGraphicsRectItem,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsItem, QGraphicsLineItem, QGraphicsPathItem,
+    QGraphicsPixmapItem, QGraphicsRectItem,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QSlider, QSpinBox, QWidget,
 )
 
@@ -72,6 +73,21 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QProgressBar {{ border: 1px solid {c['border']}; border-radius: 5px; background: {c['input']}; text-align: center; }}
 QProgressBar::chunk {{ background: {c['primary']}; border-radius: 4px; }}
 QToolTip {{ color: {c['text']}; background: {c['card']}; border: 1px solid {c['border']}; padding: 4px; }}
+QTabWidget::pane {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 6px; top: -1px; }}
+QTabWidget > QWidget > QWidget {{ background: {c['card']}; }}
+QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 6px 14px; border: 1px solid transparent; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px; font-weight: 600; }}
+QTabBar::tab:selected {{ background: {c['card']}; color: {c['eyebrow']}; border-color: {c['border']}; border-bottom-color: {c['card']}; }}
+QTabBar::tab:hover:!selected {{ color: {c['text']}; }}
+QTableWidget {{ background: {c['input']}; alternate-background-color: {c['panel']}; gridline-color: {c['border']}; border: 1px solid {c['border']}; border-radius: 6px; selection-background-color: {c['selected']}; selection-color: {c['selected_text']}; }}
+QHeaderView::section {{ background: {c['button']}; color: {c['text']}; border: none; border-right: 1px solid {c['border']}; padding: 4px 6px; font-weight: 600; }}
+QLabel#verdict {{ font-size: 20pt; font-weight: 800; border-radius: 10px; padding: 6px 14px; color: {c['muted']}; background: {c['button']}; }}
+QLabel#verdict[state="pass"] {{ color: #FFFFFF; background: #1E8A4A; }}
+QLabel#verdict[state="fail"] {{ color: #FFFFFF; background: #C62F2F; }}
+QLabel#metric {{ font-size: 20pt; font-weight: 700; color: {c['text']}; }}
+QLabel#welcomeTitle {{ font-size: 22pt; font-weight: 700; color: {c['text']}; }}
+QPushButton#solutionCard {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 12px; padding: 0; text-align: left; }}
+QPushButton#solutionCard:hover {{ border: 1px solid {c['focus']}; background: {c['hover']}; }}
+QLabel#cardTitle {{ font-size: 13pt; font-weight: 700; color: {c['text']}; }}
 """
 
 
@@ -175,8 +191,11 @@ class BaseView(QGraphicsView):
     point_clicked = Signal(str, float, float)       # fractions of the image size
     viewport_moved = Signal(str, float, float)      # view center as image fractions
     zoom_changed = Signal(str, float)
+    roi_drawn = Signal(str, float, float, float, float)     # x, y, width, height in image pixels
+    line_drawn = Signal(str, float, float, float, float)    # x1, y1, x2, y2 in image pixels
 
     MIN_ZOOM, MAX_ZOOM = 0.02, 32.0
+    TOOL_MODES = ("pan", "roi", "line")
 
     def __init__(self, name: str):
         super().__init__()
@@ -195,7 +214,68 @@ class BaseView(QGraphicsView):
         self.theme = "dark"
         self.syncing = False
         self._press = None
+        self.tool_mode = "pan"
+        self._draft: QGraphicsItem | None = None      # rubber band or line being drawn
+        self._draft_start: QPointF | None = None
+        self.overlays: dict[str, list[QGraphicsItem]] = {}
         self.setBackgroundBrush(QColor(CANVAS["dark"]))
+
+    # -- drawing modes and overlays
+    def set_tool_mode(self, mode: str):
+        if mode not in self.TOOL_MODES:
+            raise ValueError(mode)
+        self.tool_mode = mode
+        self.setDragMode(QGraphicsView.ScrollHandDrag if mode == "pan" else QGraphicsView.NoDrag)
+        self.viewport().setCursor(Qt.OpenHandCursor if mode == "pan" else Qt.CrossCursor)
+
+    def set_overlay(self, key: str, items: list[QGraphicsItem]):
+        """Replace the overlay layer ``key`` (scene coordinates = image pixels)."""
+        self.clear_overlay(key)
+        for item in items:
+            item.setZValue(10)
+            self.scene_obj.addItem(item)
+        self.overlays[key] = list(items)
+
+    def clear_overlay(self, key: str | None = None):
+        for name in ([key] if key else list(self.overlays)):
+            for item in self.overlays.pop(name, []):
+                self.scene_obj.removeItem(item)
+
+    def _scene_point(self, position) -> QPointF:
+        size = self.content_size() or (0.0, 0.0)
+        point = self.mapToScene(position)
+        return QPointF(min(max(point.x(), 0.0), size[0]), min(max(point.y(), 0.0), size[1]))
+
+    def _start_draft(self, position):
+        self._draft_start = self._scene_point(position)
+        pen = QPen(QColor("#FFD54A"), 2, Qt.DashLine)
+        pen.setCosmetic(True)
+        if self.tool_mode == "roi":
+            self._draft = QGraphicsRectItem(QRectF(self._draft_start, self._draft_start))
+        else:
+            self._draft = QGraphicsLineItem(QLineF(self._draft_start, self._draft_start))
+        self._draft.setPen(pen)
+        self._draft.setZValue(20)
+        self.scene_obj.addItem(self._draft)
+
+    def _update_draft(self, position):
+        end = self._scene_point(position)
+        if isinstance(self._draft, QGraphicsRectItem):
+            self._draft.setRect(QRectF(self._draft_start, end).normalized())
+        else:
+            self._draft.setLine(QLineF(self._draft_start, end))
+
+    def _finish_draft(self, position):
+        end = self._scene_point(position)
+        start = self._draft_start
+        self.scene_obj.removeItem(self._draft)
+        self._draft, self._draft_start = None, None
+        if self.tool_mode == "roi":
+            rect = QRectF(start, end).normalized()
+            if rect.width() >= 2 and rect.height() >= 2:
+                self.roi_drawn.emit(self.name, rect.x(), rect.y(), rect.width(), rect.height())
+        elif QLineF(start, end).length() >= 2:
+            self.line_drawn.emit(self.name, start.x(), start.y(), end.x(), end.y())
 
     # -- content
     def content_size(self) -> tuple[float, float] | None:
@@ -295,10 +375,18 @@ class BaseView(QGraphicsView):
 
     def mousePressEvent(self, event):
         self.selected.emit(self.name)
+        if self.tool_mode != "pan" and event.button() == Qt.LeftButton and self.has_content():
+            self._start_draft(event.position().toPoint())
+            event.accept()
+            return
         self._press = event.position().toPoint()
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._draft is not None and event.button() == Qt.LeftButton:
+            self._finish_draft(event.position().toPoint())
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
         if self._press is not None and event.button() == Qt.LeftButton:
             moved = (event.position().toPoint() - self._press).manhattanLength()
@@ -312,6 +400,10 @@ class BaseView(QGraphicsView):
         pixel = self.scene_pixel(event.position().toPoint())
         if pixel:
             self.pixel_hovered.emit(self.name, *pixel)
+        if self._draft is not None:
+            self._update_draft(event.position().toPoint())
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     # -- drag and drop
@@ -361,6 +453,58 @@ class BaseView(QGraphicsView):
         painter.drawText(QRectF(15, center.y() + 19, self.viewport().width() - 30, 25), Qt.AlignCenter, translate(hint, self.language))
 
 
+def overlay_pen(color: str, width: float = 2.0, dashed: bool = False) -> QPen:
+    """A pen whose width stays constant on screen at every zoom level."""
+    pen = QPen(QColor(color), width, Qt.DashLine if dashed else Qt.SolidLine)
+    pen.setCosmetic(True)
+    return pen
+
+
+def path_item(polygons, color: str, width: float = 2.0, closed: bool = True, fill: str | None = None,
+              dashed: bool = False) -> QGraphicsPathItem:
+    """One path item for many polygons (thousands of contours stay fast)."""
+    path = QPainterPath()
+    for points in polygons:
+        points = np.asarray(points, np.float64).reshape(-1, 2)
+        if len(points) == 0:
+            continue
+        path.moveTo(*points[0])
+        for x, y in points[1:]:
+            path.lineTo(x, y)
+        if closed:
+            path.closeSubpath()
+    item = QGraphicsPathItem(path)
+    item.setPen(overlay_pen(color, width, dashed))
+    item.setBrush(QColor(fill) if fill else Qt.NoBrush)
+    return item
+
+
+class LabelItem(QGraphicsItem):
+    """A small text badge anchored at an image point; its size ignores zoom."""
+
+    def __init__(self, x: float, y: float, text: str, color: str = "#FFFFFF", background: str = "#101828"):
+        super().__init__()
+        self.text, self.color, self.background = text, QColor(color), QColor(background)
+        self.background.setAlpha(190)
+        self.font = QFont("Segoe UI", 8, QFont.Bold)
+        width = QFontMetrics(self.font).horizontalAdvance(text) + 8
+        self.box = QRectF(-width / 2, -9, width, 16)
+        self.setPos(x, y)
+        self.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+
+    def boundingRect(self) -> QRectF:
+        return self.box
+
+    def paint(self, painter: QPainter, _option, _widget=None):
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.background)
+        painter.drawRoundedRect(self.box, 4, 4)
+        painter.setFont(self.font)
+        painter.setPen(self.color)
+        painter.drawText(self.box, Qt.AlignCenter, self.text)
+
+
 class ImageView(BaseView):
     """One image panel (Original or Result)."""
 
@@ -388,6 +532,7 @@ class ImageView(BaseView):
         previous = self.content_size()
         self.image = image
         if image is None:
+            self.clear_overlay()
             self.item.setVisible(False)
             self.scene_obj.setSceneRect(QRectF())
             self.resetTransform()
@@ -451,9 +596,18 @@ class SplitView(BaseView):
             self.fit_mode = True
             self.viewport().update()
             return
-        # The original is stretched onto the result's frame so both halves line up.
+        # Same size: both halves line up pixel for pixel. Different size (e.g. after a
+        # perspective correction): the original keeps its aspect ratio, centered in the frame.
         if original is not None:
-            self.original_item.set_image(original, size)
+            oh, ow = original.shape[:2]
+            if (float(ow), float(oh)) == size:
+                self.original_item.set_image(original, size)
+                self.original_item.setPos(0, 0)
+            else:
+                fit = min(size[0] / ow, size[1] / oh)
+                target = (ow * fit, oh * fit)
+                self.original_item.set_image(original, target)
+                self.original_item.setPos((size[0] - target[0]) / 2, (size[1] - target[1]) / 2)
         self.original_item.setVisible(original is not None)
         if result is not None:
             self.result_item.set_image(result, size)

@@ -1,34 +1,39 @@
 # Prismovex Studio
 
-A Windows desktop workbench for digital image processing. Open an image,
-preview any of 58 tools with live parameters, compare Original and Result
-side by side or with a before/after split, inspect histograms and
-transformation curves, then save the full-resolution result or replay the
-same steps on a whole folder.
+An image analysis workbench for Windows that turns pictures into decisions:
+**count and measure objects** in calibrated units, **inspect parts against a
+golden sample** with a PASS / FAIL verdict, **flatten and clean photographed
+documents**, and explore 64 classic image-processing tools with live preview.
+Every workflow is a recipe that can run on a whole folder and produce CSV and
+HTML reports.
 
 ![Prismovex Studio](src/ui_overview.png)
 
+## Built for
+
+| Sector | Workflow | Output |
+| --- | --- | --- |
+| Life-science labs, microscopy | Split touching cells or particles (watershed), measure area, perimeter, diameter, circularity, aspect ratio and mean gray in µm / mm | Table, size statistics, CSV |
+| Manufacturing quality control | Align each photo to a golden sample (ECC affine), find scratches and missing features, apply PASS / FAIL rules | Verdict, located defects, heat map, lot report |
+| Document digitization | Four-click perspective correction (or A4), deskew, shadow removal with Sauvola binarization | Clean, printable page |
+| Education and photography | 64 tools from basics to color processing with histograms, transformation curves and PSNR / SSIM | Before / after comparison |
+
 ## Highlights
 
-- **58 tools in 10 groups**: basics, affine transforms with selectable
-  interpolation, arithmetic and logic, intensity transforms, spatial filters
-  and sharpening, histogram processing (equalization, CLAHE), gray-level and
-  binary morphology (hit-or-miss, hole filling, convex hull, skeleton,
-  thinning), segmentation (adaptive, Niblack/Sauvola, Canny, Hough, connected
-  components, region growing, watershed) and color processing (HSV/HSI/Lab/
-  YCrCb channels, slicing, skin tones, color edges, false color, K-means).
-- **Live preview** on a background worker; the previous preview stays visible
-  while the next one renders. Apply adds a step to a bounded undo history.
-- **Compare, Split, Original only, Result only** with synchronized zoom and
-  pan, area-averaged zoomed-out display (thin edges stay visible) and pixel
-  readout for both panels.
-- **Analysis**: Original/Result luminance histograms, RGB channel histograms,
-  log scale and the s = T(r) curve of every point operation. Tools report
-  facts such as the Otsu threshold or the number of regions.
-- **Recipes and batch processing**: save the applied steps as JSON, replay them
-  on another image or on every image in a folder.
-- English/Turkish interface, dark/light themes, unsaved-change protection,
-  crash logging to `%LOCALAPPDATA%\Prismovex\logs`.
+- **Start screen with guided solutions** and generated sample images: one click
+  shows a complete workflow.
+- **Live preview** on a background worker; Apply adds a step to an undoable
+  history. A **region of interest** limits tools, measurements and inspection
+  and is stored in recipes.
+- **Analysis dock**: Histogram (luminance / RGB / log, s = T(r) curve),
+  Measure (calibration by typing or by drawing along a scale bar), Inspect,
+  Quality (PSNR, SSIM, MSE).
+- **Batch**: recipe + measurement + inspection over a folder →
+  `summary.csv`, `objects.csv`, one-file `report.html` with thumbnails and
+  pass rate.
+- Compare, Split (before/after wipe), Original, Result views with
+  synchronized zoom and pan; English / Turkish; dark / light; unsaved-change
+  protection; crash log in `%LOCALAPPDATA%\Prismovex\logs`.
 
 ## Run from source
 
@@ -43,7 +48,7 @@ py -3.13 -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe src\make_samples.py
-.\.venv\Scripts\python.exe src\capture_ui.py
+.\.venv\Scripts\python.exe src\capture_ui.py solution:count_cells
 .\.venv\Scripts\python.exe src\make_readme.py
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean src\DIP_Midterm.spec
 .\.venv\Scripts\python.exe src\package_submission.py
@@ -51,8 +56,8 @@ py -3.13 -m venv .venv
 ```
 
 `dist/` and the ZIP are build outputs and are not committed; publish them as
-release assets. See `src/ARCHITECTURE.md` for the module
-design and `src/BUILD.md` for build details.
+release assets. Module design: `src/ARCHITECTURE.md`. Build details:
+`src/BUILD.md`.
 
 ## License
 

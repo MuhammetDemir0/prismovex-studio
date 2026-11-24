@@ -31,7 +31,9 @@ a = Analysis(
     [str(source_dir / "app.py")],
     pathex=[str(source_dir)],
     binaries=[],
-    datas=[(str(source_dir / "assets" / "lab.png"), "assets")],
+    # The welcome-screen solutions open these generated samples.
+    datas=[(str(source_dir / "assets" / "lab.png"), "assets")]
+    + [(str(path), "samples") for path in sorted((source_dir.parent / "samples").glob("*")) if path.is_file()],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
