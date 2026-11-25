@@ -160,8 +160,9 @@ def page_one(pdf):
     page.y = top - rows * 12.5 - 8
     page.section("Quick start")
     page.bullets((
-        "Double-click dist/DIP_Midterm.exe (no installation or Python). The start screen offers four guided solutions "
-        "with built-in samples: count cells, inspect a part, flatten a document, explore the tools.",
+        "Double-click dist/DIP_Midterm.exe (no installation or Python). The EXE is not code-signed, so Windows "
+        "SmartScreen may warn on first start: choose More info > Run anyway. The start screen offers four guided "
+        "solutions with built-in samples: count cells, inspect a part, flatten a document, explore the tools.",
         "Or open / drop your own image, pick a tool and move its sliders: the Result updates live. Apply (Ctrl+Enter) "
         "commits a step, Esc cancels a preview, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+1-4 switch views.",
         "Measure: choose the object source, set the scale (type it or draw along a scale bar), Measure objects, click a "

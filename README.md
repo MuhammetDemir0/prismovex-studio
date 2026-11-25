@@ -35,6 +35,12 @@ HTML reports.
   synchronized zoom and pan; English / Turkish; dark / light; unsaved-change
   protection; crash log in `%LOCALAPPDATA%\Prismovex\logs`.
 
+## Run the executable
+
+Double-click `dist/DIP_Midterm.exe`; no installation or Python is needed. The
+executable is not code-signed yet, so on first start Windows SmartScreen may
+show "Windows protected your PC". Choose **More info → Run anyway**.
+
 ## Run from source
 
 ```powershell
