@@ -50,6 +50,16 @@ class Solution:
     mode: str = ""                        # workspace mode, e.g. "game" or "check" in Find differences
     on_card: bool = True                  # shown on the welcome screen
     tags: tuple[str, ...] = field(default_factory=tuple)
+    # "Try the sample" picks one of these at random (never the same twice in a row).
+    # Each entry is (image, reference); the main ``sample`` is always one of them and
+    # is the only one the solution's calibration belongs to. PUZZLE draws a new game.
+    alternatives: tuple[tuple[str, str | None], ...] = ()
+
+    def choices(self) -> tuple[tuple[str, str | None], ...]:
+        return ((self.sample, self.reference),) + self.alternatives
+
+
+PUZZLE = "puzzle"                        # a generated spot-the-difference pair (puzzles.py)
 
 
 SOLUTIONS: tuple[Solution, ...] = (
@@ -58,12 +68,14 @@ SOLUTIONS: tuple[Solution, ...] = (
         "Split touching cells, count them and export area, diameter and shape in micrometres.",
         "cells.png", steps=(_step("median", kernel=3),),
         analysis=AnalysisSettings(source="Watershed split", min_area=80, exclude_border=True, split_level=0.6),
-        calibration=Calibration(make_samples.CELL_UNITS_PER_PIXEL, "µm"), workspace="measure"),
+        calibration=Calibration(make_samples.CELL_UNITS_PER_PIXEL, "µm"), workspace="measure",
+        alternatives=(("rice.png", None), ("rice2.jpg", None))),
     Solution(
         "spot_differences", "Find the differences", "Game · image comparison",
         "Two versions of a picture side by side: click every difference you spot. Counter, timer and hints; "
         "the same comparison checks parts for quality control.",
-        "v2.jpg", inspection=InspectionSettings(), reference="v1.jpg", workspace="inspect", mode="game"),
+        "v2.jpg", inspection=InspectionSettings(), reference="v1.jpg", workspace="inspect", mode="game",
+        alternatives=((PUZZLE, None), (PUZZLE, None), (PUZZLE, None))),
     Solution(
         "inspect_part", "Find differences from a good part", "Manufacturing QC",
         "Compare a photo with one of a flawless part: scratches, missing holes and stains are circled; "
@@ -73,11 +85,11 @@ SOLUTIONS: tuple[Solution, ...] = (
     Solution(
         "clean_document", "Flatten and clean a document", "Document digitization",
         "Find the page in a photo, straighten it to A4 and remove shadows for crisp, printable text.",
-        "document_skewed.jpg", workspace="document"),
+        "document_skewed.jpg", workspace="document", alternatives=(("document_photo.jpg", None),)),
     Solution(
         "explore", "Explore 64 tools", "Education and photography",
         "Every technique from basics to color processing with live preview, histograms and curves.",
-        "color_scene.jpg", tool="gamma"),
+        "color_scene.jpg", tool="gamma", alternatives=(("lena.png", None),)),
     Solution(
         "enhance_photo", "Enhance a low-contrast photo", "Photography",
         "Local contrast with CLAHE, a gentle gamma lift and unsharp masking.",

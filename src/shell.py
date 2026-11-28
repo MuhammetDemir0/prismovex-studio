@@ -8,21 +8,24 @@ document-level commands (open, save, close, undo, preferences).
 from __future__ import annotations
 
 import ctypes
+import random
 import sys
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
+    QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from diagnostics import log_directory
 from engine import save_image
 from i18n import translate
-from presets import BY_SOLUTION, sample_path
+from engine import OPEN_EXTENSIONS
+from presets import BY_SOLUTION, PUZZLE, sample_folder, sample_path
+from puzzles import generate as generate_puzzle, save_pair as save_puzzle
 from state import AppState
 from version import APP_NAME, APP_VERSION
 from widgets.theme import LIGHT_STYLE, STYLE, palette
@@ -99,6 +102,7 @@ class MainWindow(QMainWindow):
         self.viewer = ViewerPanel()
         self.active = None
         self.exporting = False
+        self.last_sample: dict[str, tuple[str, str | None]] = {}   # Home card -> sample opened last
         self.drawer_open: dict[str, bool] = {}
         self.status_message: tuple[str, dict, dict] = ("", {}, {})
         self.setAcceptDrops(True)
@@ -200,8 +204,23 @@ class MainWindow(QMainWindow):
         bar.setObjectName("topbar")
         row = QHBoxLayout(bar)
         row.setContentsMargins(14, 8, 12, 8)
-        self.file_label = QLabel()
+        # The file name opens a menu of the sample images (and a new puzzle).
+        self.file_label = QPushButton()
         self.file_label.setObjectName("fileName")
+        self.file_label.setCursor(Qt.PointingHandCursor)
+        self.file_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.samples_menu = QMenu(self.file_label)
+        self.samples_menu.aboutToShow.connect(self._fill_samples_menu)
+        self.file_label.clicked.connect(
+            lambda: self.samples_menu.popup(self.file_label.mapToGlobal(self.file_label.rect().bottomLeft())))
+        self.samples_arrow = QToolButton()            # the visible cue that the name opens a menu
+        self.samples_arrow.setObjectName("samplesArrow")
+        self.samples_arrow.setText("▾")
+        self.samples_arrow.setFixedSize(24, 26)
+        self.samples_arrow.setCursor(Qt.PointingHandCursor)
+        self.samples_arrow.setPopupMode(QToolButton.InstantPopup)
+        self.samples_arrow.setMenu(self.samples_menu)
+        self._thumbnails: dict[str, QIcon] = {}
         self.file_detail = QLabel()
         self.file_detail.setObjectName("muted")
         # The close button sits on the file it closes, like a document tab.
@@ -211,7 +230,8 @@ class MainWindow(QMainWindow):
         self.close_button.setFixedSize(26, 26)
         self.close_button.clicked.connect(self.close_image)
         row.addWidget(self.file_label)
-        row.addSpacing(6)
+        row.addWidget(self.samples_arrow)
+        row.addSpacing(4)
         row.addWidget(self.close_button)
         row.addSpacing(8)
         row.addWidget(self.file_detail)
@@ -239,6 +259,27 @@ class MainWindow(QMainWindow):
         for button in (self.open_button, self.save_button, self.more_button):
             row.addWidget(button)
         return bar
+
+    def _fill_samples_menu(self):
+        """List the images in the samples folder; picking one opens it in the current workspace."""
+        menu = self.samples_menu
+        menu.clear()
+        title = menu.addAction(self.t("Sample images"))
+        title.setEnabled(False)
+        folder = sample_folder()
+        files = sorted((path for path in folder.glob("*") if path.suffix.lower() in OPEN_EXTENSIONS), key=lambda path: path.name.lower())
+        for path in files:
+            icon = self._thumbnails.get(path.name)
+            if icon is None:
+                icon = QIcon(QPixmap(str(path)).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self._thumbnails[path.name] = icon
+            action = menu.addAction(icon, path.name)
+            action.triggered.connect(lambda _checked=False, target=str(path): self.open_path(target))
+        if not files:
+            empty = menu.addAction(self.t("No sample images found."))
+            empty.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction(self.t("New spot-the-difference puzzle"), lambda: self.new_puzzle("inspect"))
 
     def _choice_actions(self, menu: QMenu, choices, callback) -> dict[str, QAction]:
         group = QActionGroup(menu)
@@ -544,21 +585,59 @@ class MainWindow(QMainWindow):
             if solution.calibration is not None and self.state.calibration == solution.calibration:
                 self.state.set_calibration(type(solution.calibration)())
         else:
-            if not self.open_path(str(sample_path(solution.sample)), solution.workspace):
-                return
+            image, reference = self._pick_sample(solution)
+            if image == PUZZLE:
+                if not self.new_puzzle(solution.workspace):
+                    return
+            else:
+                if not self.open_path(str(sample_path(image)), solution.workspace):
+                    return
+                if reference:
+                    self.workspaces["inspect"].set_reference_path(sample_path(reference))
             if solution.calibration is not None:
-                self.state.set_calibration(solution.calibration)
-            if solution.reference:
-                self.workspaces["inspect"].set_reference_path(sample_path(solution.reference))
+                # The scale belongs to the main sample only (its scale bar); others are measured in pixels.
+                if image == solution.sample:
+                    self.state.set_calibration(solution.calibration)
+                elif self.state.calibration == solution.calibration:
+                    self.state.set_calibration(type(solution.calibration)())
         if solution.analysis is not None or solution.inspection is not None:
             self.state.set_settings(solution.analysis, solution.inspection)
         if solution.tool:
             self.workspaces["edit"].choose_tool(solution.tool)
         follow_up = {"measure": self.workspaces["measure"].run, "inspect": self.workspaces["inspect"].run}.get(solution.workspace)
         if solution.steps and not own_image:
-            self.workspaces["edit"].run_steps(list(solution.steps), after=follow_up)
+            def finished():
+                self.state.document.mark_saved()   # a demo recipe on a sample is not unsaved work
+                self._update_title()
+                if follow_up:
+                    follow_up()
+            self.workspaces["edit"].run_steps(list(solution.steps), after=finished)
         elif follow_up:
             follow_up()
+
+    def _pick_sample(self, solution) -> tuple[str, str | None]:
+        """A random sample of the solution, never the same picture twice in a row."""
+        choices = solution.choices()
+        last = self.last_sample.get(solution.key)
+        options = [choice for choice in choices if choice[0] == PUZZLE or choice != last] or list(choices)
+        choice = random.choice(options)
+        self.last_sample[solution.key] = choice
+        return choice
+
+    def new_puzzle(self, workspace: str = "inspect") -> bool:
+        """Draw a new spot-the-difference pair and play it (the generator knows the answers)."""
+        if not self._confirm_discard():
+            return False
+        puzzle = generate_puzzle(random.randrange(1, 2 ** 31))
+        first, second = save_puzzle(puzzle)
+        if not self.open_path(str(second), workspace):
+            return False
+        game = self.workspaces["inspect"]
+        if not game.set_reference_path(first):
+            return False
+        game.set_mode("game")
+        game.set_answer_key(self.state.reference, self.state.current, puzzle.changes)
+        return True
 
     def close_image(self):
         if not self.state.has_image or not self._confirm_discard():
@@ -657,6 +736,8 @@ class MainWindow(QMainWindow):
         path, image = self.state.path, self.state.current
         modified = self.state.document.is_modified
         self.file_label.setText((path.name if path else self.t("No image")) + (" •" if modified else ""))
+        unsaved = "\n• " + self.t("Unsaved changes") if modified else ""
+        self.file_label.setToolTip(self.t("Sample images: open another one") + unsaved)
         self.file_detail.setText(f"{image.shape[1]} × {image.shape[0]}" if image is not None else "")
         self.save_button.setEnabled(image is not None and not self.exporting)
         self.close_action.setEnabled(image is not None)

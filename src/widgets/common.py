@@ -12,15 +12,24 @@ from PySide6.QtWidgets import (
 
 
 class Debouncer:
-    """Run a callback once after a burst of calls has stopped."""
+    """Run a callback once after a burst of calls has stopped.
 
-    def __init__(self, parent, delay_ms: int, callback):
+    With ``throttle=True`` it runs at most once per ``delay_ms`` while calls keep
+    coming (the first call schedules, later ones do not push the run back), so a
+    preview follows a slider that is being dragged instead of waiting for the
+    mouse to stop.
+    """
+
+    def __init__(self, parent, delay_ms: int, callback, throttle: bool = False):
         self.timer = QTimer(parent)
         self.timer.setSingleShot(True)
         self.timer.setInterval(delay_ms)
         self.timer.timeout.connect(callback)
+        self.throttle = throttle
 
     def __call__(self, *_args):
+        if self.throttle and self.timer.isActive():
+            return
         self.timer.start()
 
     def stop(self):

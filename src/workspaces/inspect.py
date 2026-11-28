@@ -70,6 +70,7 @@ class InspectWorkspace(Workspace):
         self.revealed = False
         self.clock = QElapsedTimer()
         self.finished_ms = 0
+        self.answer_key = None                # (reference, picture, spots) of a generated puzzle
         super().__init__(host)
         self.debounce = Debouncer(self, 300, self.run)
         self.ticker = QTimer(self)
@@ -141,10 +142,16 @@ class InspectWorkspace(Workspace):
         buttons.addWidget(self.hint_button, 1)
         buttons.addWidget(self.reveal_button, 1)
         game.addLayout(buttons)
+        more = QHBoxLayout()
+        self.puzzle_button = QPushButton()
+        self.puzzle_button.setObjectName("primary")
+        self.puzzle_button.clicked.connect(lambda: self.host.new_puzzle(self.key))
         self.restart_button = QPushButton()
         self.restart_button.setObjectName("quiet")
         self.restart_button.clicked.connect(self.new_game)
-        game.addWidget(self.restart_button)
+        more.addWidget(self.puzzle_button, 1)
+        more.addWidget(self.restart_button, 1)
+        game.addLayout(more)
         layout.addWidget(self.game_box)
 
         self.step_settings = StepHeader(3)
@@ -395,7 +402,11 @@ class InspectWorkspace(Workspace):
         first = self.opened_for is not test
         self.result, self.inspected_image, self._reference_used, self.error = result, test, reference, ""
         self.opened_for = test
-        spots = group_differences(result)
+        key = self.answer_key
+        if key is not None and key[0] is reference and key[1] is test:
+            spots = key[2]                          # a generated puzzle: the generator knows the answers
+        else:
+            spots = group_differences(result)
         if spots != self.spots or first:
             self._start_game(spots)                 # new pictures or new settings: a new round
         if first:
@@ -427,6 +438,17 @@ class InspectWorkspace(Workspace):
         self.restart_button.setEnabled(bool(self.spots))
 
     # ================================================================== game
+    def set_answer_key(self, reference, picture, changes):
+        """The true differences of a generated puzzle: (what, (x0, y0, x1, y1)) boxes in the first picture."""
+        height, width = reference.shape[:2]
+        spots = []
+        for _what, (x0, y0, x1, y1) in changes:
+            x0, y0 = max(0, int(x0)), max(0, int(y0))
+            x1, y1 = min(width, int(x1)), min(height, int(y1))
+            spots.append(Spot(x0, y0, max(1, x1 - x0), max(1, y1 - y0), max(1, (x1 - x0) * (y1 - y0))))
+        ordered = tuple(sorted(spots, key=lambda spot: (round(spot.center[1] / 60), spot.center[0])))
+        self.answer_key = (reference, picture, ordered)
+
     def _start_game(self, spots: tuple[Spot, ...]):
         self.spots, self.found, self.misses = spots, [], []
         self.mistakes = self.hints = 0
@@ -570,7 +592,7 @@ class InspectWorkspace(Workspace):
         elif self.revealed:
             self.verdict.setText(f"{len(self.found)} / {total}")
             self.verdict.setProperty("state", "found")
-            text = t("Orange circles show the differences you missed. Press New game to try again.")
+            text = t("Orange circles show the differences you missed. Press New puzzle for another game.")
         else:
             self.verdict.setText(f"{len(self.found)} / {total}")
             self.verdict.setProperty("state", "found" if self.found else "none")
@@ -719,7 +741,10 @@ class InspectWorkspace(Workspace):
         self.hint_button.setText(t("Hint"))
         self.hint_button.setToolTip(t("Circles the area of one difference for a moment"))
         self.reveal_button.setText(t("Show all"))
-        self.restart_button.setText(t("New game"))
+        self.restart_button.setText(t("Start over"))
+        self.restart_button.setToolTip(t("Play the same pictures again"))
+        self.puzzle_button.setText(t("New puzzle"))
+        self.puzzle_button.setToolTip(t("Draws a new pair of pictures with new differences"))
         self.step_settings.set_text(t("What counts as a difference"), t("Brightness changes below the tolerance and spots smaller "
                                                                         "than the minimum area are ignored. Lining up corrects small "
                                                                         "shifts and turns between the two photos."))

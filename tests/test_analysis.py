@@ -145,6 +145,20 @@ class MeasurementTests(unittest.TestCase):
         full[0, 0] = 254                                                    # Otsu: almost everything is object
         measure(full, AnalysisSettings(source="Watershed split", exclude_border=False))
 
+    def test_colored_objects_are_found_when_brightness_cannot_tell_them(self):
+        image = np.zeros((300, 480, 3), np.uint8)
+        image[:] = (40, 90, 140)                                            # brown ground (BGR)
+        colors = [(40, 40, 200), (200, 60, 40), (190, 60, 200), (60, 180, 60)]   # red, blue, magenta, green
+        for index, color in enumerate(colors):
+            cv2.circle(image, (70 + index * 110, 150), 32, color, -1)
+        brightness = measure(image, AnalysisSettings(min_area=200))
+        self.assertLess(len(brightness.objects), 4)
+        self.assertIn("Colored objects", " ".join(note["message"] for note in brightness.notes))
+        colored = measure(image, AnalysisSettings(source="Colored objects", min_area=200))
+        self.assertEqual(len(colored.objects), 4)
+        gray = measure(np.zeros((50, 50), np.uint8), AnalysisSettings(source="Colored objects"))
+        self.assertIn("almost no color", gray.notes[0]["message"])
+
     def test_empty_result_explains_what_to_try(self):
         result = measure(np.full((50, 50), 128, np.uint8))
         self.assertEqual(result.objects, ())

@@ -423,7 +423,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_spot_the_difference_game(self):
         from inspection import to_test
         window = self.window
-        window.workspaces["home"].cards["spot_differences"].sample_button.click()
+        with patch("shell.random.choice", lambda options: options[0]):     # the cats pair (detected differences)
+            window.workspaces["home"].cards["spot_differences"].sample_button.click()
         self.assertIs(window.active, self.inspect)
         self.assertEqual(self.inspect.mode, "game")
         self.assertTrue(wait_until(self.app, lambda: self.inspect.result is not None, 20))
@@ -461,6 +462,68 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.inspect.table.isVisibleTo(window))
         self.assertNotIn("game", window.viewer.views["Original"].overlays)
         window.state.document.mark_saved()
+
+    def test_new_puzzle_uses_the_answer_key(self):
+        window = self.window
+        self.assertTrue(window.new_puzzle())
+        self.assertIs(window.active, self.inspect)
+        self.assertTrue(window.file_label.text().startswith("puzzle_"))
+        self.assertTrue(wait_until(self.app, lambda: self.inspect.result is not None, 20))
+        self.assertEqual(len(self.inspect.spots), 6)                        # exactly the generated changes
+        self.assertIs(self.inspect.spots, self.inspect.answer_key[2])
+        first = window.state.current
+        self.inspect.puzzle_button.click()                                  # a different pair each time
+        self.assertTrue(wait_until(self.app, lambda: self.inspect.inspected_image is window.state.current
+                                   and window.state.current is not first, 20))
+        self.assertEqual(len(self.inspect.spots), 6)
+        window.state.document.mark_saved()
+
+    def test_sample_cards_rotate_without_repeating(self):
+        from presets import BY_SOLUTION
+        solution = BY_SOLUTION["count_cells"]
+        picked = [self.window._pick_sample(solution)[0] for _ in range(30)]
+        self.assertEqual(set(picked), {"cells.png", "rice.png", "rice2.jpg"})
+        self.assertTrue(all(a != b for a, b in zip(picked, picked[1:])))
+        for key in ("clean_document", "explore"):
+            names = {self.window._pick_sample(BY_SOLUTION[key])[0] for _ in range(20)}
+            self.assertGreaterEqual(len(names), 2, key)
+
+    def test_rice_sample_is_not_measured_with_the_cell_scale(self):
+        window = self.window
+        with patch("shell.random.choice", lambda options: next(o for o in options if o[0] == "rice.png")):
+            window.workspaces["home"].cards["count_cells"].sample_button.click()
+        self.assertEqual(window.state.calibration.unit, "px")
+        self.assertTrue(wait_until(self.app, lambda: self.measure.measurement is not None, 20))
+        self.assertGreater(len(self.measure.measurement.objects), 60)
+        self.assertFalse(window.state.document.is_modified)                 # a demo recipe is not unsaved work
+        self.assertNotIn("•", window.file_label.text())
+
+    def test_file_name_menu_lists_the_samples(self):
+        window = self.window
+        window._fill_samples_menu()
+        names = [action.text() for action in window.samples_menu.actions()]
+        self.assertIn("cells.png", names)
+        self.assertIn("v1.jpg", names)
+        next(action for action in window.samples_menu.actions() if action.text() == "cells.png").trigger()
+        self.assertEqual(window.file_label.text(), "cells.png")
+        self.assertIs(window.active, self.edit)
+
+    def test_preview_follows_a_dragged_slider(self):
+        window = self.window
+        self.open_array(load_image(str(Path(__file__).resolve().parents[1] / "samples" / "cells.png")))
+        self.edit.select_operation("rotate")
+        shown = []
+        started = time.monotonic()
+        angle = 0
+        while time.monotonic() - started < 1.5:                             # a continuous drag, no pause
+            angle = (angle + 3) % 90
+            self.edit.param_panel.set_values({"angle": float(angle)})
+            self.app.processEvents()
+            if self.edit.preview is not None and (not shown or shown[-1] is not self.edit.preview):
+                shown.append(self.edit.preview)
+            time.sleep(0.01)
+        self.assertGreaterEqual(len(shown), 3, "the picture must move while the slider moves")
+        self.assertFalse(self.edit.ready_to_commit())                       # a newer value is still pending
 
     def test_own_pictures_for_the_game_ask_for_both(self):
         window = self.window
@@ -516,7 +579,8 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_sample_card_opens_the_workspace_and_measures(self):
         window = self.window
-        window.workspaces["home"].cards["count_cells"].sample_button.click()
+        with patch("shell.random.choice", lambda options: options[0]):     # the main sample (cells.png)
+            window.workspaces["home"].cards["count_cells"].sample_button.click()
         self.assertTrue(wait_until(self.app, lambda: self.measure.measurement is not None, 20))
         self.assertIs(window.active, self.measure)
         self.assertEqual(window.state.document.recipe()[0].key, "median")

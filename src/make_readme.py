@@ -25,6 +25,9 @@ from version import APP_NAME, APP_VERSION  # noqa: E402
 OUT = ROOT / "README.pdf"
 SHOT = ROOT / "src" / "ui_overview.png"
 W, H = A4
+AUTHOR = "Muhammet Demir"
+STUDENT_NUMBER = "22070006013"
+COURSE = "COMP 4360 Digital Image Processing  ·  Midterm"
 MARGIN = 36
 BOTTOM = 50
 INK = colors.HexColor("#142337")
@@ -36,7 +39,7 @@ PALE = colors.HexColor("#EEF1FA")
 # UI map: (number, x, y in screenshot pixels, label). Screenshot is 1875 x 1055.
 UI_MAP = (
     (1, 50, 600, "Workspaces: Home, Edit, Measure, Differences, Document, Batch"),
-    (2, 462, 31, "Open file, x closes it (Ctrl+W); a dot marks unsaved changes"),
+    (2, 520, 31, "File name: v lists the sample images, x closes (Ctrl+W)"),
     (3, 1585, 31, "Open image, Save what Result shows; menu: language, theme"),
     (4, 420, 425, "Tool search (Ctrl+F) and 12 groups with 64 tools"),
     (5, 420, 650, "Live parameters; (i) explains the tool; clicks set seeds"),
@@ -81,9 +84,17 @@ class Page:
         self.text(MARGIN, H - 36, f"PRODUCT GUIDE  ·  VERSION {APP_VERSION}", 8.5, ACCENT, "Helvetica-Bold")
         self.text(MARGIN, H - 64, APP_NAME, 21, INK, "Helvetica-Bold")
         self.text(MARGIN, H - 81, subtitle, 9.5, MUTED)
+        # Author block, top right: who submitted the work.
+        pdf.setFillColor(INK)
+        pdf.setFont("Helvetica-Bold", 10.5)
+        pdf.drawRightString(W - MARGIN, H - 36, AUTHOR)
+        pdf.setFillColor(MUTED)
+        pdf.setFont("Helvetica", 8.5)
+        pdf.drawRightString(W - MARGIN, H - 50, f"Student No. {STUDENT_NUMBER}")
+        pdf.drawRightString(W - MARGIN, H - 63, COURSE)
         pdf.setStrokeColor(colors.HexColor("#D5DCEA"))
         pdf.line(MARGIN, 38, W - MARGIN, 38)
-        self.text(MARGIN, 25, "Muhammet Demir  |  22070006013  |  dist/DIP_Midterm.exe", 7.5, MUTED)
+        self.text(MARGIN, 25, f"{AUTHOR}  |  {STUDENT_NUMBER}  |  dist/DIP_Midterm.exe", 7.5, MUTED)
         self.text(W - MARGIN - 24, 25, f"{number} / 2", 7.5, MUTED)
 
     def text(self, x, y, value, size=9, color=INK, font="Helvetica"):
@@ -161,7 +172,7 @@ def page_one(pdf):
     page.bullets((
         "Double-click dist/DIP_Midterm.exe (no installation or Python). The EXE is not code-signed, so Windows "
         "SmartScreen may warn on first start: choose More info > Run anyway. Home offers four jobs; each starts with "
-        "your own image or a built-in sample (Try the sample). The same files are in samples/, where Open image starts.",
+        "your own image or a sample (each click picks another); the file name in the top bar lists all samples.",
         "Edit: pick a tool and move its sliders; the Result updates live. Apply (Ctrl+Enter) commits a step, Esc "
         "cancels a preview, Ctrl+Z / Ctrl+Y undo and redo. Document: the page is found automatically; drag a corner.",
         "Measure: Count objects is live (the table follows every setting); Ruler measures lengths and angles by "
@@ -245,7 +256,7 @@ def main():
         raise FileNotFoundError(f"{SHOT} is missing; run src/capture_ui.py first")
     pdf = canvas.Canvas(str(OUT), pagesize=A4)
     pdf.setTitle(f"{APP_NAME} - Product Guide")
-    pdf.setAuthor("Muhammet Demir")
+    pdf.setAuthor(AUTHOR)
     page_one(pdf)
     pdf.showPage()
     page_two(pdf)

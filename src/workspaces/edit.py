@@ -58,7 +58,7 @@ class EditWorkspace(Workspace):
         self._hist_cache: dict[tuple[str, int], tuple[np.ndarray, Any]] = {}
         self._quality_for: tuple[int, int] | None = None
         super().__init__(host)
-        self.debounce = Debouncer(self, 140, self.run_preview)
+        self.debounce = Debouncer(self, 70, self.run_preview, throttle=True)   # live while a slider is dragged
 
     # ================================================================== controls
     def build_controls(self) -> QWidget:
@@ -405,8 +405,18 @@ class EditWorkspace(Workspace):
 
     def _preview_done(self, image, key, params, payload, error):
         self.waiting = False
-        if self.dirty or image is not self.state.current or key != self.current_key:
-            return                                    # a newer request follows
+        if image is not self.state.current or key != self.current_key:
+            return
+        if self.dirty:
+            # A newer value follows (a slider being dragged): show this result in the
+            # meantime so the picture moves with the slider. It is never applied:
+            # ready_to_commit stays False until the newest value has been computed.
+            if not error and payload is not None and not self.apply_when_ready:
+                result, curve = payload
+                self.preview, self.preview_info, self.preview_params = result.image, result.info, params
+                self.curve_view.set_curve(curve)
+                self.host.refresh_views()
+            return
         self.viewer.set_updating(False)
         applying, self.apply_when_ready = self.apply_when_ready, False
         if error:

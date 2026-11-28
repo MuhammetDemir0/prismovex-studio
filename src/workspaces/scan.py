@@ -63,7 +63,7 @@ class DocumentWorkspace(Workspace):
         self.after_apply: list = []       # commit_visible callbacks waiting for the full-resolution page
         self.edited = False               # the user moved a corner away from the detected position
         super().__init__(host)
-        self.debounce = Debouncer(self, 60, self.run_preview)
+        self.debounce = Debouncer(self, 60, self.run_preview, throttle=True)   # follows a corner while it is dragged
         self.viewer.quad.changed.connect(self._corners_moved)
         self.viewer.quad.released.connect(self._corners_released)
 

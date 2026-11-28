@@ -97,6 +97,18 @@ class InspectionTests(unittest.TestCase):
         self.assertAlmostEqual(to_reference(result, tx, ty)[0], 10, places=4)
         self.assertAlmostEqual(to_reference(result, tx, ty)[1], 20, places=4)
 
+    def test_generated_puzzles_have_their_changes_where_the_detector_sees_them(self):
+        from puzzles import generate
+        for seed in range(8):
+            puzzle = generate(seed)
+            self.assertEqual(len(puzzle.changes), 6)
+            self.assertFalse(np.array_equal(puzzle.original, puzzle.changed))
+            result = inspect(puzzle.original, puzzle.changed, InspectionSettings(align=False))
+            for _what, (x0, y0, x1, y1) in puzzle.changes:          # every true change is detected somewhere in its box
+                hit = any(d.x < x1 and d.x + d.width > x0 and d.y < y1 and d.y + d.height > y0 for d in result.defects)
+                self.assertTrue(hit, (seed, _what))
+        self.assertTrue(np.array_equal(generate(3).changed, generate(3).changed))   # same seed, same puzzle
+
     def test_visual_outputs_and_settings(self):
         result = inspect(self.golden, self.defective)
         self.assertEqual(heatmap(result).shape, self.golden.shape + (3,))

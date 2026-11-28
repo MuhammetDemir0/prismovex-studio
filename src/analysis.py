@@ -21,7 +21,10 @@ from operations.common import as_bgr, is_binary, label_palette, luminance
 from operations.segmentation import watershed_markers
 
 UNITS = ("px", "µm", "mm", "cm", "in")
-SOURCES = ("Otsu", "Watershed split", "Uneven lighting", "Binary result")
+SOURCES = ("Otsu", "Watershed split", "Uneven lighting", "Colored objects", "Binary result")
+COLOR_CLUSTERS = 12           # k-means colors for "Colored objects"
+COLOR_SIZE = 320              # longest side used for the color clustering
+COLORFUL = 15.0               # mean Lab chroma above which an image counts as a color image
 TONES = ("Auto", "Light objects", "Dark objects")
 BACKGROUND_SIZE = 512             # longest side used to estimate uneven lighting
 MAX_LABELS_DRAWN = 3000
@@ -277,6 +280,59 @@ def separability(gray: np.ndarray) -> float:
     return float(w1 * w2 * (m1 - m2) ** 2 / variance)
 
 
+def chroma(image: np.ndarray) -> float:
+    """Mean Lab chroma: 0 for gray images, ~40 for a colorful scene (on a reduced copy)."""
+    if image.ndim == 2:
+        return 0.0
+    bgr = image[..., :3]
+    scale = min(1.0, BACKGROUND_SIZE / max(bgr.shape[:2]))
+    if scale < 1:
+        bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(np.ascontiguousarray(bgr), cv2.COLOR_BGR2LAB).astype(np.float32)
+    return float(np.hypot(lab[..., 1] - 128, lab[..., 2] - 128).mean())
+
+
+def color_regions(image: np.ndarray) -> np.ndarray:
+    """0/255 mask of objects that stand out by color, whatever their brightness.
+
+    The colors are grouped with k-means (in Lab, lightness down-weighted so a
+    red ball and the brown ground it lies on stay apart even when they are
+    equally bright). Large regions that reach the frame (sky, ground, table)
+    are background; every smaller region inside the frame is an object.
+    Adjacent object regions (a ball and its highlight) merge into one.
+    Runs on a reduced copy; deterministic.
+    """
+    bgr = image[..., :3]
+    height, width = bgr.shape[:2]
+    scale = min(1.0, COLOR_SIZE / max(height, width))
+    small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else bgr
+    small = cv2.bilateralFilter(np.ascontiguousarray(small), 7, 40, 7)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    features = lab.reshape(-1, 3) * np.float32([0.6, 1.0, 1.0])
+    clusters = min(COLOR_CLUSTERS, max(2, len(np.unique(features, axis=0))))
+    cv2.setRNGSeed(1)
+    _, labels, _ = cv2.kmeans(features, clusters, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5),
+                              3, cv2.KMEANS_PP_CENTERS)
+    labels = labels.reshape(small.shape[:2])
+    sh, sw = labels.shape
+    objects = np.zeros((sh, sw), np.uint8)
+    for cluster in range(clusters):
+        count, components, stats, _ = cv2.connectedComponentsWithStats((labels == cluster).astype(np.uint8), connectivity=4)
+        for index in range(1, count):
+            x, y, w, h, area = stats[index]
+            touches = x == 0 or y == 0 or x + w == sw or y + h == sh
+            if not touches and 4 <= area <= 0.05 * sh * sw:
+                objects[components == index] = 255
+    objects = cv2.morphologyEx(objects, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    objects = cv2.morphologyEx(objects, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    if scale < 1:
+        # Smooth enlargement: blocky outlines would distort perimeter and circularity.
+        smooth = cv2.resize(objects, (width, height), interpolation=cv2.INTER_LINEAR)
+        smooth = cv2.GaussianBlur(smooth, (0, 0), max(1.0, 0.5 / scale))
+        objects = np.where(smooth >= 128, 255, 0).astype(np.uint8)
+    return objects
+
+
 def segment(image: np.ndarray, settings: AnalysisSettings) -> tuple[np.ndarray, list[dict[str, Any]]]:
     """Label image (int32, 0 = background) and notes about the segmentation.
 
@@ -290,7 +346,12 @@ def segment(image: np.ndarray, settings: AnalysisSettings) -> tuple[np.ndarray, 
         dark = objects_are_dark(gray)
     if settings.source == "Binary result" and is_binary(gray):
         mask = gray if not dark else cv2.bitwise_not(gray)
+    elif settings.source == "Colored objects" and chroma(image) >= COLORFUL / 3:
+        mask = color_regions(image)
+        notes.append({"message": "Objects found by their color (k-means, {k} colors).", "k": COLOR_CLUSTERS})
     else:
+        if settings.source == "Colored objects":
+            notes.append({"message": "The image has almost no color; Otsu was used."})
         if settings.source == "Binary result":
             notes.append({"message": "The result is not binary; Otsu was used."})
         forced = settings.source == "Uneven lighting"
@@ -361,6 +422,13 @@ def _reading_order(labels: list[int], cx: np.ndarray, cy: np.ndarray, heights: n
         else:
             rows.append([label])
     return [label for row in rows for label in sorted(row, key=lambda item: cx[item])]
+
+
+def _interior_count(mask: np.ndarray, min_area: int) -> int:
+    count, _labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    height, width = mask.shape
+    return sum(1 for x, y, w, h, area in stats[1:]
+               if area >= min_area and x > 0 and y > 0 and x + w < width and y + h < height)
 
 
 def _nothing_found(filtered: int, on_edge: int) -> dict[str, Any]:
@@ -448,6 +516,11 @@ def measure(image: np.ndarray, settings: AnalysisSettings | None = None, calibra
             mean_intensity=float(sums[label] / area_px),
         ))
         contours.append(contour.astype(np.int32))
+    if settings.source in ("Otsu", "Watershed split", "Uneven lighting") and chroma(region) >= COLORFUL:
+        # Some objects may differ from their surroundings only in color (a red ball on brown ground).
+        by_color = _interior_count(color_regions(region), settings.min_area)
+        if by_color > len(objects):
+            notes.append({"message": "{count} objects stand out by color; choose Colored objects to count them.", "count": by_color})
     if merged and settings.source != "Watershed split":
         notes.append({"message": "{count} objects look like touching pairs; Watershed split separates them.", "count": merged})
     return Measurement(tuple(objects), tuple(contours), calibration, settings, region.shape[0] * region.shape[1], roi, tuple(notes))

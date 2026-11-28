@@ -81,7 +81,13 @@ QLabel#railGlyph {{ font-size: 15pt; color: {c['muted']}; }}
 QLabel#railText {{ font-size: 8pt; font-weight: 600; color: {c['muted']}; }}
 QLabel#railGlyph[active="true"], QLabel#railText[active="true"] {{ color: {c['checked_text']}; }}
 QFrame#topbar {{ background: {c['window']}; border-bottom: 1px solid {c['border']}; }}
-QLabel#fileName {{ font-size: 11pt; font-weight: 700; color: {c['text']}; }}
+QLabel#fileName, QPushButton#fileName {{ font-size: 11pt; font-weight: 700; color: {c['text']}; }}
+QPushButton#fileName {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 4px 3px 8px; text-align: left; min-width: 0px; }}
+QPushButton#fileName:hover {{ background: {c['hover']}; border-color: {c['button_border']}; }}
+QPushButton#fileName::menu-indicator {{ image: none; width: 0px; }}
+QToolButton#samplesArrow {{ background: transparent; border: 1px solid transparent; border-radius: 6px; color: {c['muted']}; font-size: 11pt; padding: 0 4px; }}
+QToolButton#samplesArrow:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QToolButton#samplesArrow::menu-indicator {{ image: none; width: 0px; }}
 QPushButton#closeFile {{ background: transparent; border: 1px solid transparent; border-radius: 13px; padding: 0; color: {c['muted']}; font-size: 10pt; }}
 QPushButton#closeFile:hover {{ background: #C62F2F; border-color: #C62F2F; color: #FFFFFF; }}
 QFrame#controls {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 10px; }}

@@ -17,6 +17,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app import MainWindow, configure_application  # noqa: E402
+import shell  # noqa: E402
+
+# Home cards rotate their samples at random; captures always use each card's main sample.
+shell.random.choice = lambda options: options[0]
 
 
 def settle(app, window, seconds=0.8):

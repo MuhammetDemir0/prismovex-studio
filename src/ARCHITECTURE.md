@@ -2,7 +2,7 @@
 
 ## Status
 
-Version 1.0.0 is a self-contained desktop application that grew out of the
+Version 1.0.1 is a self-contained desktop application that grew out of the
 COMP 4360 midterm, positioned for three markets: life-science labs
 (measurement), manufacturing quality control (golden-sample inspection) and
 document digitization. It is the foundation of a commercial product but not
@@ -38,7 +38,8 @@ workflow is testable and runs unchanged in batch mode and in `--self-test`.
 | `metrics.py` | MSE, PSNR, SSIM |
 | `report.py` | `ItemResult`, `summary.csv`, `objects.csv`, one-file `report.html` |
 | `batch.py` | `process_folder` with `MeasureJob` / `InspectJob`, one failure never stops a batch |
-| `presets.py` | Built-in sector solutions (recipe + settings + sample) and sample location |
+| `presets.py` | Built-in sector solutions (recipe + settings + samples to rotate) and sample location |
+| `puzzles.py` | Spot-the-difference pairs drawn from code with a known answer key (`generate`, `save_pair`) |
 | `operations/document.py` | Also `detect_page` → `PageDetection(corners, found, touches_edge, confidence)` and `corners_to_params` |
 | `state.py` | `AppState(QObject)`: document, region of interest, scale, measurement / inspection settings, reference; signals for each |
 | `jobs.py` | `JobRunner`: one background lane per key, the newest request wins, results delivered on the UI thread |
