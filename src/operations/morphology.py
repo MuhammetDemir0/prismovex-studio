@@ -111,9 +111,14 @@ def skeleton(image, _params, _context):
     element = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
     result = np.zeros_like(mask)
     current = mask
-    while cv2.countNonZero(current):
-        eroded = cv2.erode(current, element)
-        result |= cv2.subtract(current, cv2.dilate(eroded, element))
+    # Pixels outside the image count as background. With OpenCV's default border
+    # an all-white mask never erodes away and the loop would never end; the
+    # iteration cap is a second guard (an erosion removes at least one ring).
+    for _ in range(max(mask.shape) // 2 + 2):
+        if not cv2.countNonZero(current):
+            break
+        eroded = cv2.erode(current, element, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        result |= cv2.subtract(current, cv2.dilate(eroded, element, borderType=cv2.BORDER_CONSTANT, borderValue=0))
         current = eroded
     return OperationResult(result, otsu_note(otsu))
 

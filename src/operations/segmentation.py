@@ -102,8 +102,71 @@ def region_grow(image, p, _context):
     return OperationResult(out, {"message": "Region area: {area} px", "area": int(area)})
 
 
+MARKER_RADIUS = 6.0      # objects are reduced to about this half-width while markers are searched
+
+
+def _reconstruct(marker: np.ndarray, mask: np.ndarray, limit: int = 600) -> np.ndarray:
+    """Morphological reconstruction by dilation of ``marker`` under ``mask``."""
+    element = np.ones((3, 3), np.uint8)
+    current = np.minimum(marker, mask)
+    for index in range(limit):
+        grown = np.minimum(cv2.dilate(current, element), mask)
+        if index % 8 == 7 and np.array_equal(grown, current):
+            break
+        current = grown
+    return current
+
+
+def object_peaks(distance: np.ndarray, mask: np.ndarray, level: float) -> np.ndarray:
+    """One marker per object: the h-maxima of the distance map.
+
+    A touching pair has two distance peaks joined by a "waist". A peak becomes
+    a marker only if it stands at least h above every path to a higher peak,
+    with h = (1 - level) × the depth of its blob, so the ridge along an
+    elongated grain (shallow dips) keeps one marker while two grains that touch
+    side by side (a deep waist) get two. ``level`` near 1 splits more.
+
+    The search runs on a copy scaled so objects are about ``MARKER_RADIUS``
+    wide, which keeps it fast on large photos.
+    """
+    count, blobs = cv2.connectedComponents(mask)
+    if count <= 1:
+        return np.zeros(mask.shape, np.uint8)
+    if not (mask == 0).any():
+        return (mask > 0).astype(np.uint8)        # no background at all: one object (the distance map is infinite)
+    deepest = np.zeros(count, np.float32)
+    np.maximum.at(deepest, blobs.ravel(), distance.ravel())
+    typical = max(float(np.median(deepest[1:])), 1.0)
+    scale = min(1.0, MARKER_RADIUS / typical)
+    small = distance
+    if scale < 1:
+        height, width = distance.shape
+        size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        small = cv2.resize(distance, size, interpolation=cv2.INTER_AREA) * scale
+    # h follows the typical object, but a much larger blob (a ring, a page with
+    # text) needs a dip of half its own depth: its noisy ridge is not cut up by
+    # the small h that suits the many grains.
+    h = (1.0 - float(level)) * np.maximum(typical, 0.5 * deepest)[blobs]
+    if scale < 1:
+        h = cv2.resize(h, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) * scale
+    h = np.maximum(h, 0.75).astype(np.float32)
+    dome = small - _reconstruct(small - h, small)
+    peaks = (dome > 0.5 * h).astype(np.uint8)
+    if scale < 1:
+        peaks = cv2.resize(peaks, (distance.shape[1], distance.shape[0]), interpolation=cv2.INTER_NEAREST)
+    # Blobs thinner than ~2 px on the reduced copy (lines, small text) cannot be
+    # analysed there: their peaks would be noise, so they keep one marker each.
+    thin = (deepest * scale < 2.0)[blobs]
+    peaks &= ((mask > 0) & ~thin).astype(np.uint8)
+    # Every blob needs a marker, even one too small or flat to have a peak.
+    has_peak = np.zeros(count, bool)
+    has_peak[np.unique(blobs[peaks > 0])] = True
+    missing = ~has_peak[blobs] & (mask > 0) & (distance >= 0.7 * deepest[blobs])
+    return peaks | missing.astype(np.uint8)
+
+
 def watershed_markers(image: np.ndarray, level: float, invert: bool, mask: np.ndarray | None = None) -> tuple[np.ndarray, int]:
-    """Marker-controlled watershed.
+    """Marker-controlled watershed that separates touching objects.
 
     Returns ``(markers, objects)`` where markers is int32 with -1 on dams,
     1 for background and 2..objects+1 for the separated objects. ``mask``
@@ -114,20 +177,22 @@ def watershed_markers(image: np.ndarray, level: float, invert: bool, mask: np.nd
         flags = (cv2.THRESH_BINARY_INV if invert else cv2.THRESH_BINARY) | cv2.THRESH_OTSU
         _, mask = cv2.threshold(gray, 0, 255, flags)
     element = np.ones((3, 3), np.uint8)
+    # Isolated noise pixels inside an object (pepper) would each create a dip in
+    # the distance map and split the object into many pieces; a median removes
+    # them, the opening removes specks and thin bridges outside.
+    if min(mask.shape) >= 5:
+        mask = cv2.medianBlur(mask, 5)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, element, iterations=2)
     distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
-    # Markers: pixels deeper than `level` × the deepest point of their own blob,
-    # so small objects get markers even next to large ones.
-    blob_count, blobs = cv2.connectedComponents(mask)
-    deepest = np.zeros(blob_count, np.float32)
-    np.maximum.at(deepest, blobs.ravel(), distance.ravel())
-    sure_foreground = ((distance > float(level) * deepest[blobs]) & (mask > 0)).astype(np.uint8) * 255
-    count, markers = cv2.connectedComponents(sure_foreground)
+    peaks = object_peaks(distance, mask, level)
+    count, markers = cv2.connectedComponents(peaks)
     markers = markers + 1                 # background marker becomes 1
-    markers[(mask > 0) & (sure_foreground == 0)] = 0   # unknown: inside objects only
-    # OpenCV floods by neighbor differences, so object edges act as dams. A light
-    # blur keeps sensor noise from making the meeting lines ragged.
-    markers = cv2.watershed(cv2.GaussianBlur(as_bgr(image), (5, 5), 0), markers)
+    markers[(mask > 0) & (peaks == 0)] = 0   # unknown: inside objects only
+    # Flood the inverted distance map: basins meet along the narrowest waist
+    # between two objects, which gives straight, clean separating lines even when
+    # touching objects have the same brightness.
+    relief = cv2.normalize(-distance, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    markers = cv2.watershed(cv2.cvtColor(relief, cv2.COLOR_GRAY2BGR), markers)
     return markers, int(max(count - 1, 0))
 
 

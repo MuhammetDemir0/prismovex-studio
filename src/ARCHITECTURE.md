@@ -2,8 +2,8 @@
 
 ## Status
 
-Version 0.3.0 is a self-contained desktop application and the COMP 4360
-midterm submission, positioned for three markets: life-science labs
+Version 1.0.0 is a self-contained desktop application that grew out of the
+COMP 4360 midterm, positioned for three markets: life-science labs
 (measurement), manufacturing quality control (golden-sample inspection) and
 document digitization. It is the foundation of a commercial product but not
 yet a public release: no installer, code signing, automatic updates,
@@ -12,8 +12,9 @@ persisted preferences or license management (see the last section).
 ## Layers
 
 ```
-UI (PySide6)        app.py  ·  workflows.py  ·  workbench.py  ·  ui_components.py  ·  batch_dialog.py
-                         │ worker threads (Task / QThreadPool), overlays, panels
+UI (PySide6)        app.py → shell.py → workspaces/* (home, edit, measure, inspect, scan, batch)
+                    state.py (AppState) · jobs.py (JobRunner) · widgets/* (viewer, params, charts, theme)
+                         │ background jobs, overlays, workspace panels
 Workflows (Qt-free) analysis.py · inspection.py · metrics.py · report.py · batch.py · presets.py
                          │
 Document (Qt-free)  document.py   immutable original, bounded history, regions, JSON recipes v2
@@ -32,16 +33,19 @@ workflow is testable and runs unchanged in batch mode and in `--self-test`.
 | `operations/` | Handlers by chapter (`geometry`, `arithmetic`, `intensity` as lookup tables, `filters`, `histogram_ops`, `morphology`, `segmentation`, `color`, `restoration`, `document`) registered with `@register` / `@register_lut` |
 | `engine.py` | `run_operation(image, key, values, original, roi)`: validation, handler call, output validation, region compositing |
 | `document.py` | `HistoryStep(key, params, image, info, region)`, saved state, recipes (`version: 2` with optional `roi` fractions; v1 still readable) |
-| `analysis.py` | `Calibration`, `AnalysisSettings`, `segment`, `measure` → `Measurement` (metrics, contours, summary, CSV, overlay) |
-| `inspection.py` | `InspectionSettings`, ECC `align`, `inspect` → `InspectionResult` (verdict, defects, heat map, reasons) |
+| `analysis.py` | `Calibration`, `AnalysisSettings`, `segment`, `measure` → `Measurement` (metrics, contours, summary, CSV, overlay); `RulerLine`, `angle_between`, `ruler_csv` for the Ruler |
+| `inspection.py` | `InspectionSettings`, ECC `align`, `inspect` → `InspectionResult` (verdict, defects, heat map, reasons); `group_differences` → `Spot`s, `to_test` / `to_reference`, `spot_at` for the game |
 | `metrics.py` | MSE, PSNR, SSIM |
 | `report.py` | `ItemResult`, `summary.csv`, `objects.csv`, one-file `report.html` |
 | `batch.py` | `process_folder` with `MeasureJob` / `InspectJob`, one failure never stops a batch |
 | `presets.py` | Built-in sector solutions (recipe + settings + sample) and sample location |
-| `workflows.py` | `WorkflowMixin` for the window: ROI, scale line, measure, inspect, quality, corner picking, solutions |
-| `workbench.py` | Measure / Inspect / Quality panels and the welcome page |
-| `ui_components.py` | Styles, `PyramidItem`, `ImageView` / `SplitView` with drawing modes and overlay layers, parameter panel, histogram and curve |
-| `app.py` | Main window: layout, preview / apply / history, files, recipes, batch, shortcuts |
+| `operations/document.py` | Also `detect_page` → `PageDetection(corners, found, touches_edge, confidence)` and `corners_to_params` |
+| `state.py` | `AppState(QObject)`: document, region of interest, scale, measurement / inspection settings, reference; signals for each |
+| `jobs.py` | `JobRunner`: one background lane per key, the newest request wins, results delivered on the UI thread |
+| `widgets/` | `theme` (tokens, style sheets, palette), `viewer` (`PyramidItem`, `ImageView`, `SplitView`, `QuadEditor` handles, `ViewerPanel`), `params`, `charts`, `common` (step headers, info tips, tables) |
+| `workspaces/` | `base.Workspace` contract and one module per job: `home`, `edit`, `measure`, `inspect`, `scan` (Document), `batch` |
+| `shell.py` | Main window: navigation rail, top bar, work area (controls · viewer · drawer), ROI, files, preferences, shortcuts |
+| `app.py` | Entry point: application setup, `--self-test`, error dialog |
 | `i18n.py`, `diagnostics.py`, `selftest.py`, `version.py` | Translations, logging, frozen-bundle self-test, identity |
 
 ## Key contracts
@@ -55,8 +59,20 @@ workflow is testable and runs unchanged in batch mode and in `--self-test`.
 * Results shown in the UI are tied to the exact image object they were computed
   on; when the Result changes, measurements, inspections and overlays are
   dropped instead of silently describing another image.
-* Worker results reach the UI through bound methods (a lambda has no receiver
-  object and its queued call would be lost when the task is deleted).
+* Worker results reach the UI through a bound method of `JobRunner` (a lambda
+  has no receiver object and its queued call would be lost when the task is
+  deleted); only the newest request of a lane is delivered.
+* Workspaces never call each other. They read and change `AppState`; the shell
+  calls their hooks (`activate`, `deactivate`, `image_changed`, `roi_changed`,
+  `settings_changed`, `redraw`, `retranslate`). `deactivate` removes every
+  overlay and stops background work, so modes never leak between jobs.
+* Save writes what the Result side shows: the shell calls
+  `commit_visible(done)` on the active workspace, which applies an unapplied
+  preview (synchronously in Edit, as a full-resolution background job in
+  Document) and then calls `done`.
+* Measure (Count objects) and Find differences (`workspaces/inspect.py`) are
+  live: every relevant change queues a debounced job
+  in their lane, so their tables always describe the image on screen.
 
 ## Adding a tool or a solution
 
@@ -64,10 +80,13 @@ Tool: descriptor in `catalog.py` → handler in the matching `operations/` modul
 → Turkish strings in `i18n.py` (`tests/test_i18n.py` lists gaps) → numerical
 test. The UI generates the tree entry and controls.
 
-Solution: add a `Solution` in `presets.py` (recipe steps built with
-`resolve_parameters`, optional analysis / inspection settings, sample names)
-and, if needed, a generator in `make_samples.py`. The welcome page and the
-Recipe menu pick it up automatically.
+Solution: add a `Solution` in `presets.py` (target `workspace`, recipe steps
+built with `resolve_parameters`, optional analysis / inspection settings,
+sample names) and, if needed, a generator in `make_samples.py`. The Home page
+picks it up automatically.
+
+Workspace: subclass `workspaces.base.Workspace` (controls, optional drawer,
+view modes, headings, hooks) and add it to the list in `shell.MainWindow`.
 
 ## Toward a commercial release
 

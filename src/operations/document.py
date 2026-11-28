@@ -3,15 +3,168 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-from operations.common import checked_size, luminance
+from operations.common import as_bgr, checked_size, luminance
 from operations.registry import OperationResult, register
 from operations.segmentation import local_threshold_mask
 
 A4_RATIO = math.sqrt(2)
+DETECT_SIZE = 900            # longest side used for page detection
+
+
+@dataclass(frozen=True)
+class PageDetection:
+    """Where the page lies in a photo.
+
+    ``corners`` are TL, TR, BR, BL in image pixels and may lie slightly outside
+    the image when the page runs past the frame (``touches_edge``).
+    ``found`` is False when no page-like region exists; corners then frame the
+    whole image so the user can still place them by hand.
+    """
+
+    corners: np.ndarray
+    found: bool
+    touches_edge: bool
+    confidence: float
+
+
+def order_corners(points: np.ndarray) -> np.ndarray:
+    """Sort four points into TL, TR, BR, BL.
+
+    The points are put in clockwise order around their centre (so every point
+    is kept, whatever the rotation), then rotated so the edge nearest the top
+    of the photo becomes the top edge. Sorting by x + y and y − x instead picks
+    the same point twice for a page turned about 45 degrees.
+    """
+    points = np.asarray(points, np.float32).reshape(4, 2)
+    center = points.mean(axis=0)
+    clockwise = points[np.argsort(np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0]))]
+    top_edge = min(range(4), key=lambda k: (clockwise[k, 1] + clockwise[(k + 1) % 4, 1], clockwise[k, 0]))
+    return np.roll(clockwise, -top_edge, axis=0)
+
+
+def _intersect(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndarray]) -> np.ndarray | None:
+    """Intersection of two lines given as (point, direction)."""
+    (p, r), (q, s) = a, b
+    cross = r[0] * s[1] - r[1] * s[0]
+    if abs(cross) < 1e-6:
+        return None
+    t = ((q[0] - p[0]) * s[1] - (q[1] - p[1]) * s[0]) / cross
+    return p + t * r
+
+
+def _refine_corners(quad: np.ndarray, outline: np.ndarray, shape: tuple[int, int], margin: float) -> np.ndarray:
+    """Fit a straight line to each side of the page and intersect neighbouring sides.
+
+    Outline points on the image frame are ignored, so a corner that lies
+    outside the photo is found where the two paper edges meet, not where the
+    page leaves the frame.
+    """
+    height, width = shape
+    points = outline.reshape(-1, 2).astype(np.float32)
+    on_frame = ((points[:, 0] <= margin) | (points[:, 1] <= margin)
+                | (points[:, 0] >= width - 1 - margin) | (points[:, 1] >= height - 1 - margin))
+    points = points[~on_frame]
+    diagonal = math.hypot(width, height)
+    lines = []
+    for index in range(4):
+        start, end = quad[index], quad[(index + 1) % 4]
+        direction = end - start
+        length = float(np.linalg.norm(direction))
+        if length < 1:
+            return quad
+        unit = direction / length
+        offset = points - start
+        along = offset @ unit
+        across = np.abs(offset[:, 0] * unit[1] - offset[:, 1] * unit[0])
+        near = (across < 0.02 * diagonal) & (along > 0.1 * length) & (along < 0.9 * length)
+        if near.sum() >= 8:
+            vx, vy, x0, y0 = cv2.fitLine(points[near], cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+            lines.append((np.array([x0, y0], np.float32), np.array([vx, vy], np.float32)))
+        else:
+            lines.append((start, unit))
+    refined = quad.copy()
+    for index in range(4):
+        corner = _intersect(lines[index - 1], lines[index])
+        if corner is not None and np.linalg.norm(corner - quad[index]) < 0.15 * diagonal:
+            refined[index] = corner
+    return refined
+
+
+def _quad_is_degenerate(quad: np.ndarray, diagonal: float) -> bool:
+    sides = [np.linalg.norm(quad[i] - quad[(i + 1) % 4]) for i in range(4)]
+    return min(sides) < 0.05 * diagonal or abs(cv2.contourArea(quad)) < 1e-3 * diagonal ** 2
+
+
+def detect_page(image: np.ndarray) -> PageDetection:
+    """Find a sheet of paper: bright, low-saturation region → largest blob → four corners.
+
+    Paper is brighter and less saturated than desks, hands and cables, so the
+    score L(Lab) − S(HSV)/2 is thresholded with Otsu and cleaned with closing
+    (text and shadows inside the page) and opening (thin cables). The convex
+    hull of the largest blob is simplified to four corners; when only three
+    corners are visible (page cut by the frame) a rotated bounding rectangle is
+    used instead and ``touches_edge`` warns the user to check the corners.
+    """
+    height, width = image.shape[:2]
+    whole = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+    factor = min(1.0, DETECT_SIZE / max(height, width))
+    small = cv2.resize(as_bgr(image), None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA) if factor < 1 else as_bgr(image)
+    lightness = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[:, :, 0]
+    saturation = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1]
+    score = cv2.GaussianBlur(cv2.subtract(lightness, saturation // 2), (7, 7), 0)
+    if int(score.max()) - int(score.min()) < 20:
+        return PageDetection(whole, False, False, 0.0)          # flat image: nothing to separate
+    _, mask = cv2.threshold(score, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    size = max(3, round(min(small.shape[:2]) / 60)) | 1
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (size * 2 + 1, size * 2 + 1)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (size, size)))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return PageDetection(whole, False, False, 0.0)
+    blob = max(contours, key=cv2.contourArea)
+    area = cv2.contourArea(blob)
+    fraction = area / (small.shape[0] * small.shape[1])
+    if fraction < 0.05 or fraction > 0.995:
+        return PageDetection(whole, False, False, 0.0)
+    hull = cv2.convexHull(blob)
+    solidity = area / max(cv2.contourArea(hull), 1.0)
+    diagonal = math.hypot(*small.shape[:2])
+    perimeter = cv2.arcLength(hull, True)
+    quad = None
+    for epsilon in np.linspace(0.01, 0.08, 15):
+        approx = cv2.approxPolyDP(hull, epsilon * perimeter, True)
+        if len(approx) == 4 and not _quad_is_degenerate(approx.reshape(4, 2).astype(np.float32), diagonal):
+            quad = approx.reshape(4, 2).astype(np.float32)
+            break
+    margin = 2
+    points = hull.reshape(-1, 2)
+    touches = bool((points[:, 0] <= margin).any() or (points[:, 1] <= margin).any()
+                   or (points[:, 0] >= small.shape[1] - 1 - margin).any() or (points[:, 1] >= small.shape[0] - 1 - margin).any())
+    if quad is None:
+        quad = cv2.boxPoints(cv2.minAreaRect(hull)).astype(np.float32)
+        touches = True
+    quad = order_corners(quad)
+    if touches:
+        quad = order_corners(_refine_corners(quad, blob, small.shape[:2], margin))
+    corners = quad / factor
+    # Corners may extend past the frame by up to a quarter of the image (see the perspective parameters).
+    corners[:, 0] = np.clip(corners[:, 0], -0.25 * width, 1.25 * width)
+    corners[:, 1] = np.clip(corners[:, 1], -0.25 * height, 1.25 * height)
+    return PageDetection(corners, True, touches, float(min(1.0, solidity) * min(1.0, fraction / 0.2)))
+
+
+def corners_to_params(corners: np.ndarray, width: int, height: int) -> dict[str, float]:
+    """Perspective parameters (percent of the image) for TL, TR, BR, BL corners."""
+    params = {}
+    for index, (x, y) in enumerate(np.asarray(corners, np.float64), start=1):
+        params[f"x{index}"] = round(float(np.clip(x / max(width - 1, 1) * 100, -25, 125)), 2)
+        params[f"y{index}"] = round(float(np.clip(y / max(height - 1, 1) * 100, -25, 125)), 2)
+    return params
 
 
 def corners_from_params(p, width: int, height: int) -> np.ndarray:
@@ -22,7 +175,11 @@ def corners_from_params(p, width: int, height: int) -> np.ndarray:
 @register("perspective")
 def perspective(image, p, _context):
     height, width = image.shape[:2]
-    source = corners_from_params(p, width, height)
+    if p.get("auto"):
+        detection = detect_page(image)            # every photo of a batch gets its own corners
+        source = detection.corners.astype(np.float32)
+    else:
+        source = corners_from_params(p, width, height)
     if abs(cv2.contourArea(source)) < 0.001 * width * height:
         raise ValueError("The four corners must enclose an area.")
     top, bottom = np.linalg.norm(source[1] - source[0]), np.linalg.norm(source[2] - source[3])

@@ -99,6 +99,7 @@ def threshold_choice():
 
 ARITHMETIC = ("Add", "Subtract", "Absolute difference", "Multiply", "Divide", "Blend")
 _CONSTANT = (("operand", ("Constant",)),)
+_MANUAL = (("auto", (False,)),)
 
 OPERATIONS = (
     # Chapter 2 / Basics ------------------------------------------------------
@@ -232,11 +233,12 @@ OPERATIONS = (
     Operation("nl_means", "Non-local means", "Noise & restoration", "Average similar patches from the neighborhood; strong denoising that keeps texture.", (
         real("strength", "Strength h", 10, 1, 30, 0.5),)),
     # Document digitization ----------------------------------------------------
-    Operation("perspective", "Perspective correction", "Document", "Map four corners to a flat rectangle. Click the corners on the image in order: top-left, top-right, bottom-right, bottom-left.", (
-        real("x1", "Top-left X (%)", 0, 0, 100, 0.1), real("y1", "Top-left Y (%)", 0, 0, 100, 0.1),
-        real("x2", "Top-right X (%)", 100, 0, 100, 0.1), real("y2", "Top-right Y (%)", 0, 0, 100, 0.1),
-        real("x3", "Bottom-right X (%)", 100, 0, 100, 0.1), real("y3", "Bottom-right Y (%)", 100, 0, 100, 0.1),
-        real("x4", "Bottom-left X (%)", 0, 0, 100, 0.1), real("y4", "Bottom-left Y (%)", 100, 0, 100, 0.1),
+    Operation("perspective", "Perspective correction", "Document", "Map four corners to a flat rectangle. Click the corners on the image in order: top-left, top-right, bottom-right, bottom-left, or let the page be found automatically (also in batch runs).", (
+        flag("auto", "Find the page automatically", False),
+        real("x1", "Top-left X (%)", 0, -25, 125, 0.1, when=_MANUAL), real("y1", "Top-left Y (%)", 0, -25, 125, 0.1, when=_MANUAL),
+        real("x2", "Top-right X (%)", 100, -25, 125, 0.1, when=_MANUAL), real("y2", "Top-right Y (%)", 0, -25, 125, 0.1, when=_MANUAL),
+        real("x3", "Bottom-right X (%)", 100, -25, 125, 0.1, when=_MANUAL), real("y3", "Bottom-right Y (%)", 100, -25, 125, 0.1, when=_MANUAL),
+        real("x4", "Bottom-left X (%)", 0, -25, 125, 0.1, when=_MANUAL), real("y4", "Bottom-left Y (%)", 100, -25, 125, 0.1, when=_MANUAL),
         choice("output", "Output shape", "Measured", "Measured", "A4 portrait", "A4 landscape")),
         point_params=(("x1", "y1"), ("x2", "y2"), ("x3", "y3"), ("x4", "y4"))),
     Operation("deskew", "Deskew", "Document", "Estimate the text angle from horizontal projection profiles and rotate it level.", (

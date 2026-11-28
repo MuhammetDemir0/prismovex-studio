@@ -1,6 +1,6 @@
 """Batch processing core: recipe, measurement and inspection over a folder (Qt-free).
 
-The dialog lives in ``batch_dialog.py``. One broken file never stops a batch;
+The page lives in ``workspaces/batch.py``. One broken file never stops a batch;
 every input yields an ``ItemResult`` and, when requested, the batch writes
 ``summary.csv``, ``objects.csv`` and ``report.html`` into the output folder.
 """

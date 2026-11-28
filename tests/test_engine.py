@@ -39,6 +39,40 @@ class EngineTests(unittest.TestCase):
                     self.assertGreater(result.size, 0)
                     self.assertTrue(np.array_equal(image, before), "Operation modified its input")
 
+    def test_every_operation_survives_degenerate_images_and_extreme_settings(self):
+        """Users open anything: 1-pixel, one-row, uniform and fully transparent images.
+
+        Each tool must either work or refuse with a readable message, and never hang
+        (a skeleton of an all-white mask used to loop forever).
+        """
+        images = {
+            "1x1": np.full((1, 1), 128, np.uint8),
+            "white": np.full((40, 60, 3), 255, np.uint8),
+            "one row": np.tile(np.arange(0, 250, 5, dtype=np.uint8), (1, 6))[:, :300].reshape(1, -1),
+            "one column": np.arange(256, dtype=np.uint8).reshape(-1, 1)[:200].repeat(2, axis=1),
+            "transparent": np.zeros((30, 30, 4), np.uint8),
+        }
+        for key, op in BY_KEY.items():
+            base = resolve_parameters(key)
+            variants = [base]
+            for parameter in op.parameters:
+                if parameter.kind in ("int", "float"):
+                    variants += [{**base, parameter.name: parameter.minimum}, {**base, parameter.name: parameter.maximum}]
+                elif parameter.kind == "choice":
+                    variants += [{**base, parameter.name: value} for value in parameter.choices]
+                else:
+                    variants.append({**base, parameter.name: not parameter.default})
+            for name, image in images.items():
+                for values in variants:
+                    with self.subTest(key=key, image=name, values=values):
+                        started = time.perf_counter()
+                        try:
+                            result = run_operation(image, key, values, original=image)
+                            self.assertEqual(result.image.dtype, np.uint8)
+                        except ValueError:
+                            pass                              # a readable refusal is fine
+                        self.assertLess(time.perf_counter() - started, 3.0)
+
     def test_parameter_validation(self):
         with self.assertRaises(ValueError):
             apply_operation(self.gray, "gaussian", {"kernel": 4})

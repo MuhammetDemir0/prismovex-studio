@@ -1,11 +1,12 @@
 # Prismovex Studio
 
 An image analysis workbench for Windows that turns pictures into decisions:
-**count and measure objects** in calibrated units, **inspect parts against a
-golden sample** with a PASS / FAIL verdict, **flatten and clean photographed
-documents**, and explore 64 classic image-processing tools with live preview.
-Every workflow is a recipe that can run on a whole folder and produce CSV and
-HTML reports.
+**count objects and measure distances** in calibrated units, **find the
+differences** between an image and a reference (with optional PASS / FAIL
+rules), **find, flatten and clean pages in photos**, and explore 64 classic
+image-processing tools with live preview.
+Each job has its own workspace, and every result can be repeated on a whole
+folder with CSV and HTML reports.
 
 ![Prismovex Studio](src/ui_overview.png)
 
@@ -13,22 +14,39 @@ HTML reports.
 
 | Sector | Workflow | Output |
 | --- | --- | --- |
-| Life-science labs, microscopy | Split touching cells or particles (watershed), measure area, perimeter, diameter, circularity, aspect ratio and mean gray in µm / mm | Table, size statistics, CSV |
-| Manufacturing quality control | Align each photo to a golden sample (ECC affine), find scratches and missing features, apply PASS / FAIL rules | Verdict, located defects, heat map, lot report |
-| Document digitization | Four-click perspective correction (or A4), deskew, shadow removal with Sauvola binarization | Clean, printable page |
+| Life-science labs, microscopy | Split touching cells or particles (watershed), measure area, perimeter, diameter, circularity, aspect ratio and mean gray in µm / mm; ruler for lengths and angles | Table, size statistics, CSV |
+| Manufacturing quality control | Find differences from a photo of a flawless part (ECC alignment): scratches, missing features; optional PASS / FAIL rules | Located differences, verdict, heat map, lot report |
+| Document digitization | Automatic page detection with draggable corners, A4 or measured output, deskew, shadow removal with Sauvola binarization | Clean, printable page |
 | Education and photography | 64 tools from basics to color processing with histograms, transformation curves and PSNR / SSIM | Before / after comparison |
 
 ## Highlights
 
-- **Start screen with guided solutions** and generated sample images: one click
-  shows a complete workflow.
-- **Live preview** on a background worker; Apply adds a step to an undoable
-  history. A **region of interest** limits tools, measurements and inspection
-  and is stored in recipes.
-- **Analysis dock**: Histogram (luminance / RGB / log, s = T(r) curve),
-  Measure (calibration by typing or by drawing along a scale bar), Inspect,
-  Quality (PSNR, SSIM, MSE).
-- **Batch**: recipe + measurement + inspection over a folder →
+- **One workspace per job** behind a navigation rail: Home, Edit, Measure,
+  Find differences, Document, Batch. Each shows only its own steps on the left and its
+  results in a drawer below the image that really collapses.
+- **Home cards** start each job with *your own image* or a built-in sample.
+- **Document**: the page is found automatically (also when it is turned or
+  part of it is outside the photo), its corners are draggable handles, the
+  flattened A4 page updates live and **Save writes that page**. A recipe made
+  here finds the page again in every photo of a batch.
+- **Edit**: live preview on a background worker, an undoable history,
+  histogram, s = T(r) curve and PSNR / SSIM / MSE. A **region of interest**
+  limits tools, measurements and inspection and is stored in recipes.
+- **Measure** has two modes. *Count objects* is live: open an image and the
+  object table appears and follows every setting. It picks the object tone,
+  corrects uneven lighting when it detects it, and the watershed splits
+  touching objects at their narrowest waist (h-maxima markers). Images where
+  objects overlap heavily, fill the frame or match the background (e.g. SEM
+  pollen) are beyond classical thresholding; the app says so. *Ruler* measures distances and angles by
+  dragging lines, e.g. a bone on an X-ray; a line over something of known
+  size becomes the scale. Measurements are for study and research, not for
+  medical diagnosis.
+- **Find differences** lines up two images and finds what changed. As a
+  **game** ("spot the differences") the differences stay hidden: click them on
+  either picture; hits are circled on both, with a counter, a timer, hints and
+  *Show all*. In **quality control** mode every difference is boxed and listed,
+  with optional PASS / FAIL rules.
+- **Batch** page: recipe + measurement + inspection over a folder →
   `summary.csv`, `objects.csv`, one-file `report.html` with thumbnails and
   pass rate.
 - Compare, Split (before/after wipe), Original, Result views with
@@ -40,6 +58,29 @@ HTML reports.
 Double-click `dist/DIP_Midterm.exe`; no installation or Python is needed. The
 executable is not code-signed yet, so on first start Windows SmartScreen may
 show "Windows protected your PC". Choose **More info → Run anyway**.
+
+## Try it with the sample images
+
+The `samples/` folder ships in the ZIP and in this repository and is also built
+into the EXE. It holds images generated by the project (`src/make_samples.py`)
+and classic images used in the COMP 4360 course. Two ways to use them:
+
+- **Home → Try the sample** on any card opens the right sample with the right
+  settings in one click (no files needed).
+- **Open image** starts in the `samples/` folder:
+
+| File | Try it in | What you should see |
+| --- | --- | --- |
+| `cells.png` | Measure → Count objects | About 40 cells counted and measured in µm (scale bar: 200 px = 50 µm) |
+| `touching_discs.png` | Measure → Count objects, *Watershed split* | 7 discs; Otsu alone merges the touching pairs (5) and says so |
+| `v1.jpg` + `v2.jpg` | Home → Find the differences (game) | 6 differences to spot; click them on either picture |
+| `part_golden.png` + `part_defect.png` | Find differences → Quality control (golden = reference) | 3 differences boxed; turn on PASS / FAIL for FAIL |
+| `rice.png` | Measure → Count objects, *Watershed split* | 74 grains (26 more cut by the edge); the darker bottom is corrected automatically |
+| `rice2.jpg` | Measure → Count objects, *Watershed split* | About 460 grains, clumps split at their waists |
+| `pollen.png` | Measure | A limit case: grains fill the frame and overlap; the app warns that the count is unreliable |
+| `document_skewed.jpg` | Document | Page found automatically, flattened to A4 and cleaned |
+| `uneven_text.png` | Edit → Document cleanup, or Measure → *Uneven lighting* | Shadow removed, text kept |
+| `low_contrast.jpg`, `color_scene.jpg`, `shapes_noise.png`, `lena.png`, `face.jpg`, `aort.png`, `checkerboard*.png` | Edit | Contrast, color, filters, morphology and noise tools |
 
 ## Run from source
 
@@ -54,7 +95,7 @@ py -3.13 -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe src\make_samples.py
-.\.venv\Scripts\python.exe src\capture_ui.py solution:count_cells
+.\.venv\Scripts\python.exe src\capture_ui.py edit src\ui_overview.png --size=1500x844
 .\.venv\Scripts\python.exe src\make_readme.py
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean src\DIP_Midterm.spec
 .\.venv\Scripts\python.exe src\package_submission.py

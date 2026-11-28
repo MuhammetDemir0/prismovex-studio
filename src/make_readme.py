@@ -35,21 +35,20 @@ PALE = colors.HexColor("#EEF1FA")
 
 # UI map: (number, x, y in screenshot pixels, label). Screenshot is 1875 x 1055.
 UI_MAP = (
-    (1, 1500, 68, "File actions: Open, Batch, Close, Save (Ctrl+O / B / W / S)"),
-    (2, 1075, 68, "Language (English/Turkish) and Dark/Light appearance"),
-    (3, 213, 132, "Fit both panels; Reset to the original image"),
-    (4, 300, 300, "Tool search (Ctrl+F) and 12 groups with 64 tools"),
-    (5, 300, 620, "Live parameters; clicks place seeds and page corners"),
-    (6, 62, 793, "Apply the preview to the result (Ctrl+Enter)"),
-    (7, 300, 1012, "History, Undo/Redo, Recipe menu, built-in solutions"),
-    (8, 436, 66, "View: Compare, Split (before/after), Original, Result"),
-    (9, 1052, 93, "ROI: drag a region that tools and analysis respect"),
-    (10, 1600, 93, "Synchronized zoom and pan: -, %, +, 1:1, mouse wheel"),
-    (11, 780, 470, "Original panel; never modified"),
-    (12, 1600, 652, "Result with numbered object outlines (or defects)"),
-    (13, 870, 789, "Analysis tabs: Histogram, Measure, Inspect, Quality"),
-    (14, 1660, 790, "Results: summary, sortable table, CSV export"),
-    (15, 690, 1034, "Status bar: pixel values, tool facts, progress"),
+    (1, 50, 600, "Workspaces: Home, Edit, Measure, Differences, Document, Batch"),
+    (2, 462, 31, "Open file, x closes it (Ctrl+W); a dot marks unsaved changes"),
+    (3, 1585, 31, "Open image, Save what Result shows; menu: language, theme"),
+    (4, 420, 425, "Tool search (Ctrl+F) and 12 groups with 64 tools"),
+    (5, 420, 650, "Live parameters; (i) explains the tool; clicks set seeds"),
+    (6, 160, 778, "Apply the preview to the history (Ctrl+Enter)"),
+    (7, 330, 834, "History: Undo / Redo, reset, recipes, built-in recipes"),
+    (8, 470, 93, "View: Compare, Split, Original only, Result only (Ctrl+1-4)"),
+    (9, 1012, 93, "ROI: drag a region that tools and analysis respect"),
+    (10, 1495, 93, "Synchronized zoom; Results shows or hides the drawer"),
+    (11, 830, 190, "Original panel; never modified"),
+    (12, 1520, 190, "Result with the live preview"),
+    (13, 1100, 746, "Results drawer: histogram, PSNR / SSIM / MSE, s = T(r)"),
+    (14, 700, 1038, "Status line: pixel values, tool facts, progress"),
 )
 
 
@@ -137,8 +136,8 @@ def page_one(pdf):
     page.paragraph(
         f"{APP_NAME} turns images into decisions. It shows the untouched Original next to the Result, previews each "
         f"of its {len(OPERATIONS)} tools live, and adds measurement (count objects in µm or mm), golden-sample "
-        "inspection (PASS / FAIL with located defects) and document flattening on top of the course techniques. "
-        "Every workflow is a recipe that can run on a whole folder and produce CSV and HTML reports.", 8.8, 12, after=8)
+        "inspection (PASS / FAIL with located defects) and automatic page flattening on top of the course techniques. "
+        "Each job has its own workspace; every result can be repeated on a folder with CSV and HTML reports.", 8.8, 12, after=8)
     width = W - 2 * MARGIN
     image = Image.open(SHOT)
     height = width * image.height / image.width
@@ -161,14 +160,14 @@ def page_one(pdf):
     page.section("Quick start")
     page.bullets((
         "Double-click dist/DIP_Midterm.exe (no installation or Python). The EXE is not code-signed, so Windows "
-        "SmartScreen may warn on first start: choose More info > Run anyway. The start screen offers four guided "
-        "solutions with built-in samples: count cells, inspect a part, flatten a document, explore the tools.",
-        "Or open / drop your own image, pick a tool and move its sliders: the Result updates live. Apply (Ctrl+Enter) "
-        "commits a step, Esc cancels a preview, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+1-4 switch views.",
-        "Measure: choose the object source, set the scale (type it or draw along a scale bar), Measure objects, click a "
-        "row to locate an object, Export CSV. Inspect: load the golden sample, Inspect, read PASS / FAIL.",
-        "Save (Ctrl+S) asks before dropping an unapplied preview. Recipe > Save recipe stores the steps; Batch runs "
-        "them, the measurement and the inspection on a folder and writes summary.csv, objects.csv and report.html.",
+        "SmartScreen may warn on first start: choose More info > Run anyway. Home offers four jobs; each starts with "
+        "your own image or a built-in sample (Try the sample). The same files are in samples/, where Open image starts.",
+        "Edit: pick a tool and move its sliders; the Result updates live. Apply (Ctrl+Enter) commits a step, Esc "
+        "cancels a preview, Ctrl+Z / Ctrl+Y undo and redo. Document: the page is found automatically; drag a corner.",
+        "Measure: Count objects is live (the table follows every setting); Ruler measures lengths and angles by "
+        "dragging lines. Find differences: a spot-the-difference game (click the changes), or quality control with PASS / FAIL.",
+        "Save (Ctrl+S) writes exactly what the Result shows, e.g. the flattened page; the x next to the file name "
+        "closes it. Recipe > Save recipe stores the steps; Batch runs them on a folder: CSV files and report.html.",
     ))
 
 
@@ -193,12 +192,12 @@ def page_two(pdf):
     page.y -= 4
     page.section("Industry workflows (creativity)")
     page.bullets((
-        "Lab / microscopy - object measurement: Otsu, binary or watershed-split objects; area, perimeter, equivalent "
-        "diameter, circularity, aspect ratio and mean gray in calibrated units; size filters, edge exclusion, CSV.",
-        "Manufacturing QC - golden-sample inspection: ECC affine alignment, color-aware difference, defect boxes mapped "
-        "back to the photo, PASS / FAIL rules (defect count and size), difference heat map, alignment score.",
-        "Document capture - four-click perspective correction (measured or A4), projection-profile deskew, shadow "
-        "removal by background division with Sauvola binarization.",
+        "Lab / microscopy - live object measurement (Otsu, watershed split, top-hat for uneven light, auto tone): "
+        "area, perimeter, diameter, circularity, aspect ratio, mean gray; a ruler for lengths and angles; CSV.",
+        "Manufacturing QC - find differences from a flawless part: ECC affine alignment, color-aware difference, "
+        "boxes mapped back to the photo, optional PASS / FAIL rules (count and size), heat map, alignment score.",
+        "Document capture - page detection (paper mask, Otsu, hull, edge lines intersected, so corners outside the "
+        "photo are found) with draggable handles, live A4 preview, per-photo detection in batch; Sauvola cleanup.",
         "Every sector - region of interest for tools and analysis, recipes with regions, batch runs with summary.csv, "
         "objects.csv and a one-file HTML report (thumbnails, pass rate), PSNR / SSIM / MSE quality tab.",
     ))
@@ -209,15 +208,15 @@ def page_two(pdf):
         "Ch. 4-6: morphological gradient, top/black-hat, hit-or-miss, boundary, hole filling, convex hull, skeleton, "
         "thinning; adaptive, Niblack / Sauvola, Canny, Hough, components, region growing, watershed; color spaces, "
         "white balance, color slicing, skin tones, color edges, false color, K-means; noise, bilateral, non-local means.",
-        "Interface: welcome solutions, Split view, synchronized zoom and pan, RGB / log histograms, s = T(r) curves, "
-        "English / Turkish, dark / light, unsaved-change prompts, crash log.",
+        "Interface: task workspaces with a navigation rail and a collapsible results drawer, Split view, synchronized "
+        "zoom and pan, RGB / log histograms, s = T(r) curves, English / Turkish, dark / light, crash log.",
     ))
     page.section("Key parameters")
     page.bullets((
         "Kernels are odd (smoothing 3-31, derivatives 1-7, elements 3-31; even input snaps up). Gaussian sigma 0 = "
         "derived from the kernel. Gamma 0.20-3.00, s = 255 (r/255)^gamma. Contrast stretch maps the 1st / 99th "
         "percentiles to 0 / 255. Threshold: manual 0-255 or Otsu (T is shown). Positive rotation = counterclockwise.",
-        "Measurement: minimum area in pixels (default 20), watershed marker level 0.7 of each object's depth, "
+        "Measurement: minimum area in pixels (default 20), watershed markers = h-maxima of the distance map (h 0.3 x object depth), "
         "circularity 4 pi A / P^2 on a 1 px polygon. Inspection: tolerance 45 gray levels, defects >= 25 px, "
         "PASS needs at most the allowed defect count and size; images are aligned with an affine ECC search.",
     ))
@@ -225,8 +224,8 @@ def page_two(pdf):
     page.bullets((
         "8-bit processing (gray, BGR, BGRA) up to 24 MP; 16-bit input is reduced to 8 bits. Morphology, edges and "
         "measurement work on luminance. Undo keeps 15 states (~500 MB); pruned steps stay in the recipe.",
-        "Inspection assumes the same part, lighting and camera; ECC handles shift, rotation and mild scale, not "
-        "perspective or large changes. Calibration is per session; a perspective photo cannot reveal the true page ratio.",
+        "Find differences assumes the same subject, light and camera; ECC handles shift, rotation and mild scale. "
+        "Calibration is per session; no DICOM input; measurements are not for medical diagnosis.",
         "Full-resolution previews (K-means, non-local means or thinning on 4K take 1-4 s). The one-file EXE unpacks "
         "at start and is unsigned; no installer or auto-update yet; every launch starts in English and Dark.",
     ))
@@ -234,7 +233,7 @@ def page_two(pdf):
     page.section("Code and verification")
     page.bullets((
         "Qt-free core: engine.py (validation, dispatch, I/O) with handlers per chapter in operations/, analysis.py, "
-        "inspection.py, metrics.py, report.py, batch.py, presets.py; the UI is app.py, workflows.py, workbench.py.",
+        "inspection.py, metrics.py, report.py, batch.py, presets.py; the UI is shell.py, state.py, workspaces/, widgets/.",
         f"{tests} automated tests cover every tool numerically, measurement accuracy, inspection on shifted and "
         "defective parts, deskew and perspective, reports, I/O, the UI workflows and complete translation; the "
         "release script runs the EXE's --self-test from a fresh ZIP extraction.",

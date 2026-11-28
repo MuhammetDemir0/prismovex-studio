@@ -7,7 +7,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe src\make_samples.py         # samples/ (generated, project-owned)
-.\.venv\Scripts\python.exe src\capture_ui.py solution:count_cells   # src/ui_overview.png from the real window
+.\.venv\Scripts\python.exe src\capture_ui.py edit src\ui_overview.png --size=1500x844   # real window
 .\.venv\Scripts\python.exe src\make_readme.py          # README.pdf, fails if > 2 pages
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean src\DIP_Midterm.spec
 .\.venv\Scripts\python.exe src\package_submission.py   # DIP_Midterm_MuhammetDemir.zip

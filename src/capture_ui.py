@@ -1,7 +1,8 @@
 """Capture the real application window for the README (and for visual review).
 
-Usage: python src/capture_ui.py [scenario] [output.png] [--light] [--tr]
-Scenarios use only the generated samples in ``samples/``.
+Usage: python src/capture_ui.py [scenario] [output.png] [--light] [--tr] [--size=1366x768]
+Scenarios use only the generated samples in ``samples/``:
+home, edit, measure, inspect, document, batch.
 """
 
 from __future__ import annotations
@@ -18,68 +19,67 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from app import MainWindow, configure_application  # noqa: E402
 
 
-SCENARIOS = {
-    # name: (sample, [(tool, params, apply?)], view mode, expanded group)
-    "overview": ("color_scene.jpg", [("white_balance", {}, True), ("gamma", {"gamma": 0.7}, False)], "compare", "Intensity"),
-    "split": ("color_scene.jpg", [("kmeans", {"clusters": 6}, False)], "split", "Color processing"),
-    "watershed": ("touching_discs.png", [("watershed", {}, False)], "compare", "Segmentation"),
-    "morphology": ("shapes_noise.png", [("median", {"kernel": 5}, True), ("threshold", {}, True), ("skeleton", {}, False)], "compare", "Binary morphology"),
-    "text": ("uneven_text.png", [("local_threshold", {}, False)], "compare", "Segmentation"),
-}
-
-
-def settle(app, window, seconds=0.6):
+def settle(app, window, seconds=0.8):
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline or window.preview_pending:
+    while time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.02)
-        if time.monotonic() > deadline + 20:
-            break
+    window.state.jobs.wait(30000)
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.02)
+
+
+def prepare(window, app, scenario: str):
+    if scenario == "edit":
+        window.run_solution("explore", own_image=False)
+        settle(app, window)
+        edit = window.workspaces["edit"]
+        edit.choose_tool("white_balance")
+        settle(app, window)
+        edit.apply()
+        settle(app, window)
+        edit.choose_tool("gamma")
+        edit.param_panel.set_values({"gamma": 0.7})
+        settle(app, window, 1.0)
+        window.show_pixel("Result", 400, 300)
+    elif scenario == "measure":
+        window.run_solution("count_cells", own_image=False)
+        settle(app, window, 1.5)
+    elif scenario == "inspect":
+        window.run_solution("inspect_part", own_image=False)
+        settle(app, window, 1.5)
+    elif scenario == "document":
+        window.run_solution("clean_document", own_image=False)
+        settle(app, window, 1.5)
+    elif scenario == "batch":
+        window.switch("batch")
+        settle(app, window, 0.3)
+    elif scenario != "home":
+        raise SystemExit(f"unknown scenario {scenario}")
 
 
 def main():
     args = [argument for argument in sys.argv[1:] if not argument.startswith("--")]
-    scenario = args[0] if args else "overview"
+    scenario = args[0] if args else "edit"
     output = Path(args[1]) if len(args) > 1 else ROOT / "src" / "ui_overview.png"
+    size = next((argument.split("=", 1)[1] for argument in sys.argv if argument.startswith("--size=")), "1500x900")
+    width, height = (int(value) for value in size.lower().split("x"))
     app = QApplication.instance() or QApplication(sys.argv)
     configure_application(app)
     window = MainWindow()
-    window.resize(1500, 900)
+    window.resize(width, height)
     window.show()
     if "--tr" in sys.argv:
-        window.language_combo.setCurrentIndex(1)
+        window.set_language("tr")
     if "--light" in sys.argv:
-        window.theme_combo.setCurrentIndex(1)
-    if scenario == "welcome" or scenario.startswith("solution:"):
-        if scenario != "welcome":
-            window.start_solution(scenario.split(":", 1)[1])
-            settle(app, window, 1.0)
-            window.analysis_pool.waitForDone(30000)
-            settle(app, window, 1.5)
-        app.processEvents()
-        window.grab().save(str(output))
-        print(output)
-        window.document.mark_saved()
-        window.close()
-        return
-    sample, steps, mode, group = SCENARIOS[scenario]
-    window.open_path(str(ROOT / "samples" / sample))
-    for key, params, apply in steps:
-        window.tree.setCurrentItem(window.operation_items[key])
-        if params:
-            window.param_panel.set_values(params)
-        settle(app, window)
-        if apply:
-            window.apply_current()
-            settle(app, window)
-    window.group_items[group].setExpanded(True)
-    window.set_view_mode(mode)
-    settle(app, window, 1.0)
-    window.show_pixel("Result", 400, 300)
+        window.set_theme("light")
+    settle(app, window, 0.3)
+    prepare(window, app, scenario)
     app.processEvents()
     window.grab().save(str(output))
     print(output)
-    window.document.mark_saved()
+    window.state.document.mark_saved()
     window.close()
 
 

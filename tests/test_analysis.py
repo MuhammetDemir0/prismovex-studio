@@ -46,16 +46,18 @@ class MeasurementTests(unittest.TestCase):
         cv2.circle(image, (50, 50), 10, 0, -1)                              # dark object
         cv2.circle(image, (20, 20), 2, 0, -1)                               # tiny speck
         image[0:10, 80:100] = 0                                             # touches the border
-        settings = AnalysisSettings(dark_objects=True, min_area=50)
+        settings = AnalysisSettings(tone="Dark objects", min_area=50)
         self.assertEqual(len(measure(image, settings).objects), 1)
-        keep_border = AnalysisSettings(dark_objects=True, min_area=50, exclude_border=False)
+        keep_border = AnalysisSettings(tone="Dark objects", min_area=50, exclude_border=False)
         self.assertEqual(len(measure(image, keep_border).objects), 2)
-        capped = AnalysisSettings(dark_objects=True, min_area=50, max_area=250, exclude_border=False)
+        capped = AnalysisSettings(tone="Dark objects", min_area=50, max_area=250, exclude_border=False)
         self.assertEqual([item.area_px for item in measure(image, capped).objects], [200])
 
     def test_watershed_split_separates_touching_objects(self):
         image = touching_pair()
-        self.assertEqual(len(measure(image, AnalysisSettings(source="Otsu")).objects), 1)
+        merged = measure(image, AnalysisSettings(source="Otsu"))
+        self.assertEqual(len(merged.objects), 1)
+        self.assertIn("touching pairs", " ".join(note["message"] for note in merged.notes))   # the user is told why
         self.assertEqual(len(measure(image, AnalysisSettings(source="Watershed split")).objects), 2)
 
     def test_binary_source_and_roi(self):
@@ -75,6 +77,95 @@ class MeasurementTests(unittest.TestCase):
         mask[10:30, 10:30] = 255
         original = np.full((50, 50), 77, np.uint8)
         self.assertEqual(measure(mask, intensity=original).objects[0].mean_intensity, 77.0)
+
+    def test_auto_tone_finds_dark_and_light_objects(self):
+        light = np.zeros((120, 200), np.uint8)
+        for x in (40, 100, 160):
+            cv2.circle(light, (x, 60), 15, 255, -1)
+        for image in (light, 255 - light):                                  # discs on black, then on white
+            self.assertEqual(len(measure(image, AnalysisSettings(min_area=50)).objects), 3)
+        self.assertEqual(AnalysisSettings.from_dict({"dark_objects": True}).tone, "Dark objects")   # old recipes
+
+    def test_uneven_lighting_removes_a_shadow_gradient(self):
+        yy, xx = np.mgrid[:300, :400]
+        image = (40 + xx * 0.45).astype(np.float32)                         # light from the right
+        for x, y in ((60, 80), (200, 150), (340, 220), (120, 240)):
+            cv2.circle(image, (x, y), 18, float(image[y, x] + 60), -1)
+        image = np.clip(image, 0, 255).astype(np.uint8)
+        automatic = measure(image, AnalysisSettings(min_area=200))           # Otsu notices the gradient by itself
+        forced = measure(image, AnalysisSettings(source="Uneven lighting", min_area=200, tone="Light objects"))
+        self.assertEqual(len(automatic.objects), 4)
+        self.assertIn("Uneven lighting was corrected", " ".join(note["message"] for note in automatic.notes))
+        self.assertEqual(len(forced.objects), 4)
+        _, global_mask = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        self.assertNotEqual(cv2.connectedComponents(global_mask)[0] - 1, 4)  # a plain global threshold fails here
+
+    def test_watershed_skips_objects_cut_by_the_edge_and_ignores_noise(self):
+        image = touching_pair()
+        cv2.circle(image, (5, 190), 25, 255, -1)                            # cut by the frame
+        rng = np.random.default_rng(0)
+        noisy = image.copy()
+        noisy[rng.random(image.shape) < 0.04] = 0                           # pepper inside the discs
+        noisy[rng.random(image.shape) < 0.04] = 255                         # salt on the background
+        for picture in (image, noisy):
+            result = measure(picture, AnalysisSettings(source="Watershed split", min_area=100))
+            self.assertEqual(len(result.objects), 2)
+            self.assertIn("cut by the image edge", " ".join(note["message"] for note in result.notes))
+
+    def test_rice_grains_under_uneven_light_and_touching(self):
+        """Elongated grains (like rice.png) on a background that darkens downwards.
+
+        A global threshold misses the dark half; the automatic lighting correction
+        finds every grain, and the watershed separates grains that touch side by
+        side without cutting single grains along their length.
+        """
+        yy, xx = np.mgrid[:470, :600]
+        image = (170 - yy * 0.27).astype(np.float32)                       # 170 at the top, ~42 at the bottom
+        grains = [(x, y) for y in range(50, 380, 80) for x in range(60, 560, 90)]
+        mask = np.zeros((470, 600), np.uint8)
+        for x, y in grains:
+            cv2.ellipse(mask, (x, y), (30, 8), 25, 0, 360, 255, -1)
+        cv2.ellipse(mask, (290, 425), (30, 8), 0, 0, 360, 255, -1)           # a pair touching tip to side (a "T")
+        cv2.ellipse(mask, (327, 425), (30, 8), 90, 0, 360, 255, -1)
+        image[mask > 0] += 55
+        rng = np.random.default_rng(1)
+        image = np.clip(image + rng.normal(0, 3, image.shape), 0, 255).astype(np.uint8)
+        otsu = measure(image, AnalysisSettings(min_area=100))
+        self.assertIn("Uneven lighting was corrected", " ".join(note["message"] for note in otsu.notes))
+        self.assertEqual(len(otsu.objects), len(grains) + 1)                # the touching pair is one blob
+        split = measure(image, AnalysisSettings(source="Watershed split", min_area=100))
+        self.assertEqual(len(split.objects), len(grains) + 2)              # pair separated, no grain cut in two
+
+    def test_low_contrast_is_flagged_and_a_full_mask_does_not_break_the_split(self):
+        rng = np.random.default_rng(2)
+        faint = np.clip(128 + rng.normal(0, 12, (120, 160)), 0, 255).astype(np.uint8)
+        notes = " ".join(note["message"] for note in measure(faint).notes)
+        self.assertIn("close in brightness", notes)
+        full = np.full((60, 60), 255, np.uint8)
+        full[0, 0] = 254                                                    # Otsu: almost everything is object
+        measure(full, AnalysisSettings(source="Watershed split", exclude_border=False))
+
+    def test_empty_result_explains_what_to_try(self):
+        result = measure(np.full((50, 50), 128, np.uint8))
+        self.assertEqual(result.objects, ())
+        self.assertIn("No objects found", result.notes[-1]["message"])
+        disc = np.zeros((60, 60), np.uint8)
+        cv2.circle(disc, (30, 30), 10, 255, -1)
+        self.assertIn("area limits", measure(disc, AnalysisSettings(min_area=5000)).notes[-1]["message"])
+
+    def test_ruler_line_length_angle_and_csv(self):
+        from analysis import RulerLine, angle_between, ruler_csv
+        line = RulerLine(10, 10, 40, 50)
+        self.assertAlmostEqual(line.length_px, 50.0)
+        self.assertAlmostEqual(RulerLine(0, 0, 10, 0).angle, 0.0)
+        self.assertAlmostEqual(RulerLine(0, 10, 0, 0).angle, 90.0)               # straight up
+        self.assertAlmostEqual(RulerLine(0, 0, 10, 10).angle, 135.0)             # image y points down
+        self.assertAlmostEqual(angle_between(RulerLine(0, 0, 10, 0), RulerLine(0, 0, 10, 10)), 45.0)
+        self.assertAlmostEqual(angle_between(RulerLine(0, 0, 10, 0), RulerLine(10, 0, 0, 0)), 0.0)
+        self.assertAlmostEqual(line.scaled(2, 2).length_px, 100.0)
+        rows = ruler_csv([line], Calibration(0.5, "mm"), {"file": "x.png"}).splitlines()
+        self.assertEqual(rows[0], "file,id,x1,y1,x2,y2,length_px,length_mm,angle_deg")
+        self.assertTrue(rows[1].startswith("x.png,1,10,10,40,50,50,25,"))
 
     def test_csv_overlay_and_settings_roundtrip(self):
         image = np.zeros((60, 60), np.uint8)

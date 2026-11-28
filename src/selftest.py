@@ -58,6 +58,7 @@ def _workflow_checks(folder: Path) -> list[str]:
     from batch import InspectJob, MeasureJob, process_folder
     from inspection import inspect
     from metrics import quality
+    from operations.document import detect_page
     from presets import SOLUTIONS, sample_path
 
     failures = []
@@ -68,6 +69,8 @@ def _workflow_checks(folder: Path) -> list[str]:
                 failures.append(f"{solution.key}: no objects measured")
             if solution.reference and inspect(load_image(sample_path(solution.reference)), image).passed:
                 failures.append(f"{solution.key}: defective sample passed")
+            if solution.workspace == "document" and not detect_page(image).found:
+                failures.append(f"{solution.key}: page not found")
         gray = _samples()[0]
         quality(gray, gray)
         source = folder / "batch_in"

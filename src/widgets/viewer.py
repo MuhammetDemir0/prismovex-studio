@@ -1,4 +1,4 @@
-"""Reusable widgets and visual styles for the desktop interface."""
+"""Image views: pyramid display, overlays, drawing modes, split wipe and corner handles."""
 
 from __future__ import annotations
 
@@ -6,114 +6,15 @@ import math
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QLineF, QLocale, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsItem, QGraphicsLineItem, QGraphicsPathItem,
-    QGraphicsPixmapItem, QGraphicsRectItem,
-    QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QSlider, QSpinBox, QWidget,
+    QFrame, QGraphicsEllipseItem, QGraphicsItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsPixmapItem,
+    QGraphicsRectItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
-from catalog import Operation, Parameter
 from i18n import translate
-
-
-# ============================================================================ styles
-
-def _style(c: dict[str, str]) -> str:
-    return f"""
-QWidget {{ color: {c['text']}; font-family: 'Segoe UI'; font-size: 10pt; }}
-QMainWindow, QWidget#root {{ background: {c['window']}; }}
-QLabel {{ background: transparent; }}
-QFrame#card {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 10px; }}
-QFrame#panelCard {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 10px; }}
-QFrame#card[section="tools"], QFrame#panelCard[panel="Original"] {{ border-top: 2px solid {c['blue']}; }}
-QFrame#card[section="histogram"], QFrame#panelCard[panel="Result"] {{ border-top: 2px solid {c['purple']}; }}
-QTreeWidget, QListWidget {{ background: transparent; border: none; outline: none; show-decoration-selected: 0; }}
-QTreeWidget::item {{ padding: 5px 7px; border-radius: 5px; }}
-QListWidget::item {{ padding: 5px 7px; border-radius: 5px; margin: 1px 2px; }}
-QTreeWidget::item:hover, QListWidget::item:hover {{ background: {c['hover']}; }}
-QTreeWidget::item:selected, QListWidget::item:selected {{ background: {c['selected']}; color: {c['selected_text']}; }}
-QPushButton {{ background: {c['button']}; color: {c['text']}; border: 1px solid {c['button_border']}; border-radius: 6px; padding: 6px 11px; font-weight: 600; }}
-QPushButton:hover {{ background: {c['button_hover']}; border-color: {c['focus']}; }}
-QPushButton:disabled {{ color: {c['disabled_text']}; background: {c['disabled']}; border-color: {c['disabled_border']}; }}
-QPushButton#primary {{ background: {c['primary']}; color: {c['primary_text']}; border-color: {c['primary']}; }}
-QPushButton#primary:hover {{ background: {c['primary_hover']}; border-color: {c['primary_hover']}; }}
-QPushButton#primary:disabled {{ background: {c['disabled']}; color: {c['disabled_text']}; border-color: {c['disabled']}; }}
-QPushButton#viewMode:checked, QPushButton#quiet:checked {{ background: {c['checked']}; color: {c['checked_text']}; border-color: {c['focus']}; }}
-QPushButton#quiet {{ background: transparent; border-color: {c['button_border']}; padding: 4px 8px; }}
-QPushButton::menu-indicator {{ width: 0; }}
-QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit {{ background: {c['input']}; color: {c['text']}; border: 1px solid {c['input_border']}; border-radius: 6px; padding: 4px 7px; min-width: 62px; selection-background-color: {c['selection']}; }}
-QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{ color: {c['disabled_text']}; background: {c['disabled']}; }}
-QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QLineEdit:focus {{ border-color: {c['focus']}; }}
-QComboBox QAbstractItemView, QMenu {{ background: {c['input']}; color: {c['text']}; selection-background-color: {c['selected']}; border: 1px solid {c['border']}; }}
-QMenu::item {{ padding: 6px 18px; }}
-QMenu::item:selected {{ background: {c['selected']}; }}
-QScrollArea {{ background: transparent; border: none; }}
-QScrollArea > QWidget > QWidget {{ background: transparent; }}
-QGraphicsView {{ background: {c['canvas']}; border: 1px solid {c['canvas_border']}; border-radius: 5px; }}
-QLabel#muted, QCheckBox#muted {{ color: {c['muted']}; }}
-QLabel:disabled {{ color: {c['disabled_text']}; }}
-QLabel#eyebrow {{ color: {c['eyebrow']}; font-weight: 700; font-size: 9pt; }}
-QLabel#eyebrow[panel="Result"] {{ color: {c['eyebrow_result']}; }}
-QLabel#section {{ color: {c['section']}; font-weight: 700; font-size: 10pt; }}
-QLabel#badge {{ color: {c['badge_text']}; background: {c['badge']}; border-radius: 8px; padding: 1px 8px; font-size: 8pt; font-weight: 600; }}
-QLabel#info {{ color: {c['eyebrow']}; font-weight: 600; }}
-QSplitter::handle {{ background: {c['splitter']}; width: 5px; height: 5px; border-radius: 2px; }}
-QTreeView::branch, QTreeView::branch:selected, QTreeView::branch:hover {{ background: {c['card']}; }}
-QSlider::groove:horizontal {{ background: {c['groove']}; height: 4px; border-radius: 2px; }}
-QSlider::handle:horizontal {{ background: {c['handle']}; border: 1px solid {c['handle_border']}; width: 13px; margin: -5px 0; border-radius: 7px; }}
-QSlider::handle:horizontal:disabled {{ background: {c['disabled_text']}; border-color: {c['disabled_text']}; }}
-QScrollBar:vertical {{ background: transparent; width: 9px; border: none; margin: 0; }}
-QScrollBar::handle:vertical {{ background: {c['scroll']}; border-radius: 4px; min-height: 25px; }}
-QScrollBar:horizontal {{ background: transparent; height: 9px; border: none; margin: 0; }}
-QScrollBar::handle:horizontal {{ background: {c['scroll']}; border-radius: 4px; min-width: 25px; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; }}
-QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-QProgressBar {{ border: 1px solid {c['border']}; border-radius: 5px; background: {c['input']}; text-align: center; }}
-QProgressBar::chunk {{ background: {c['primary']}; border-radius: 4px; }}
-QToolTip {{ color: {c['text']}; background: {c['card']}; border: 1px solid {c['border']}; padding: 4px; }}
-QTabWidget::pane {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 6px; top: -1px; }}
-QTabWidget > QWidget > QWidget {{ background: {c['card']}; }}
-QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 6px 14px; border: 1px solid transparent; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px; font-weight: 600; }}
-QTabBar::tab:selected {{ background: {c['card']}; color: {c['eyebrow']}; border-color: {c['border']}; border-bottom-color: {c['card']}; }}
-QTabBar::tab:hover:!selected {{ color: {c['text']}; }}
-QTableWidget {{ background: {c['input']}; alternate-background-color: {c['panel']}; gridline-color: {c['border']}; border: 1px solid {c['border']}; border-radius: 6px; selection-background-color: {c['selected']}; selection-color: {c['selected_text']}; }}
-QHeaderView::section {{ background: {c['button']}; color: {c['text']}; border: none; border-right: 1px solid {c['border']}; padding: 4px 6px; font-weight: 600; }}
-QLabel#verdict {{ font-size: 20pt; font-weight: 800; border-radius: 10px; padding: 6px 14px; color: {c['muted']}; background: {c['button']}; }}
-QLabel#verdict[state="pass"] {{ color: #FFFFFF; background: #1E8A4A; }}
-QLabel#verdict[state="fail"] {{ color: #FFFFFF; background: #C62F2F; }}
-QLabel#metric {{ font-size: 20pt; font-weight: 700; color: {c['text']}; }}
-QLabel#welcomeTitle {{ font-size: 22pt; font-weight: 700; color: {c['text']}; }}
-QPushButton#solutionCard {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 12px; padding: 0; text-align: left; }}
-QPushButton#solutionCard:hover {{ border: 1px solid {c['focus']}; background: {c['hover']}; }}
-QLabel#cardTitle {{ font-size: 13pt; font-weight: 700; color: {c['text']}; }}
-"""
-
-
-DARK = dict(
-    text="#E6EFF9", window="#0D1420", card="#172231", panel="#15202E", border="#304257", blue="#6FAAE2",
-    purple="#9A8AD5", hover="#23364B", selected="#294C70", selected_text="#F2F8FF", button="#223246",
-    button_border="#3B536D", button_hover="#2D4560", focus="#82B8EC", disabled="#1B2A3A",
-    disabled_text="#6F869C", disabled_border="#2F4358", primary="#79B8EF", primary_text="#0B1A2A",
-    primary_hover="#A0CDF5", checked="#27466A", checked_text="#DDEFFF", input="#1C2C3D",
-    input_border="#435B73", selection="#4A719B", canvas="#0B1320", canvas_border="#2B4055", muted="#98AFC5",
-    eyebrow="#8BC7FA", eyebrow_result="#B8A7F0", section="#CDE5FA", badge="#3A3366", badge_text="#D9CFFF",
-    splitter="#2A3C50", groove="#41566E", handle="#87BEF0", handle_border="#B8DAFA", scroll="#58718A",
-)
-LIGHT = dict(
-    text="#252B42", window="#DFE2ED", card="#F5F6FB", panel="#F0F2F9", border="#C5CBDF", blue="#527DDD",
-    purple="#9473CC", hover="#E5EAF7", selected="#D8E3FA", selected_text="#2649A5", button="#EBEEF7",
-    button_border="#BAC3DD", button_hover="#DEE6FA", focus="#5D7ED5", disabled="#EAECF3",
-    disabled_text="#98A1B4", disabled_border="#D2D7E3", primary="#395FC8", primary_text="#FFFFFF",
-    primary_hover="#2F50B2", checked="#D8E4FC", checked_text="#284DA8", input="#F9FAFE",
-    input_border="#B9C4D9", selection="#C2D4F8", canvas="#363C4B", canvas_border="#4D596D", muted="#5F6A82",
-    eyebrow="#395DB1", eyebrow_result="#7956BA", section="#3C4C75", badge="#E3D9FA", badge_text="#5B3FA0",
-    splitter="#C3CADB", groove="#B6C2DA", handle="#496DD0", handle_border="#3155B0", scroll="#9AA8C4",
-)
-STYLE = _style(DARK)
-LIGHT_STYLE = _style(LIGHT)
-CANVAS = {"dark": DARK["canvas"], "light": LIGHT["canvas"]}
+from widgets.theme import CANVAS
 
 
 def to_qimage(image: np.ndarray) -> QImage:
@@ -123,7 +24,9 @@ def to_qimage(image: np.ndarray) -> QImage:
         return QImage(image.data, width, height, image.strides[0], QImage.Format_Grayscale8).copy()
     height, width = image.shape[:2]
     if image.shape[2] == 4:
-        return QImage(image.data, width, height, image.strides[0], QImage.Format_BGRA8888).copy()
+        # Qt has no BGRA byte format here; convert to RGBA (OpenCV stores B, G, R, A).
+        rgba = cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
+        return QImage(rgba.data, width, height, rgba.strides[0], QImage.Format_RGBA8888).copy()
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format_RGB888).copy()
 
@@ -705,311 +608,360 @@ class SplitView(BaseView):
         return "Drop an image to begin", "or use Open image"
 
 
-# ============================================================================ parameters
+# ============================================================================ corner handles
 
-class NumberControl(QWidget):
-    """Slider + spin box pair for one numeric parameter."""
+class HandleItem(QGraphicsEllipseItem):
+    """A draggable corner handle whose size stays constant at every zoom level."""
 
-    valueChanged = Signal(object)
+    RADIUS = 9
 
-    def __init__(self, parameter: Parameter):
-        super().__init__()
-        self.parameter = parameter
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        self.slider = QSlider(Qt.Horizontal)
-        self.steps = max(1, round((parameter.maximum - parameter.minimum) / parameter.step))
-        self.slider.setRange(0, self.steps)
-        if parameter.kind == "int":
-            self.spin = QSpinBox()
-            self.spin.setRange(int(parameter.minimum), int(parameter.maximum))
-            self.spin.setSingleStep(int(parameter.step))
-        else:
-            self.spin = QDoubleSpinBox()
-            self.spin.setDecimals(2 if parameter.step < 0.1 else 1)
-            self.spin.setRange(parameter.minimum, parameter.maximum)
-            self.spin.setSingleStep(parameter.step)
-        # Recompute only when typing is finished; arrows and the slider update live.
-        self.spin.setKeyboardTracking(False)
-        self.spin.setLocale(QLocale.c())         # "0.70" in both languages, like the formulas
-        self.spin.setValue(parameter.default)
-        self.slider.setValue(self._index(parameter.default))
-        self.slider.valueChanged.connect(self._slider_moved)
-        self.spin.valueChanged.connect(self._spin_changed)
-        layout.addWidget(self.slider, 1)
-        layout.addWidget(self.spin)
+    def __init__(self, editor: "QuadEditor", index: int):
+        r = self.RADIUS
+        super().__init__(-r, -r, 2 * r, 2 * r)
+        self.editor, self.index = editor, index
+        self.setFlag(QGraphicsItem.ItemIsMovable, True)
+        self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
+        self.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+        self.setCursor(Qt.SizeAllCursor)
+        self.setBrush(QColor("#4FD1C5"))
+        self.setPen(QPen(QColor("#0B1320"), 2))
+        self.setZValue(30)
 
-    def _index(self, value) -> int:
-        return round((value - self.parameter.minimum) / self.parameter.step)
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.ItemPositionChange:
+            return self.editor.clamp(value)
+        if change == QGraphicsItem.ItemPositionHasChanged:
+            self.editor.handle_moved()
+        return super().itemChange(change, value)
 
-    def _slider_moved(self, index: int):
-        value = self.parameter.minimum + index * self.parameter.step
-        if self.parameter.kind == "int":
-            value = int(round(value))
-        if value != self.spin.value():
-            self.spin.setValue(value)
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        self.editor.released.emit()
 
-    def _spin_changed(self, value):
-        if self.parameter.odd and int(value) % 2 == 0:
-            # Typed even kernel sizes snap to the next valid odd size.
-            snapped = int(value) + 1 if int(value) + 1 <= self.parameter.maximum else int(value) - 1
-            self.spin.setValue(snapped)
+
+class QuadEditor(QObject):
+    """Four draggable corners (TL, TR, BR, BL) with the outline between them on an ImageView."""
+
+    changed = Signal()      # while a handle moves
+    released = Signal()     # a drag finished
+
+    def __init__(self, view: "ImageView"):
+        super().__init__(view)
+        self.view = view
+        self.handles: list[HandleItem] = []
+        self.outline: QGraphicsPathItem | None = None
+        self._placing = False
+
+    @property
+    def active(self) -> bool:
+        return bool(self.handles)
+
+    def set_corners(self, corners) -> None:
+        if not self.handles:
+            self.outline = QGraphicsPathItem()
+            self.outline.setPen(overlay_pen("#4FD1C5", 2))
+            self.outline.setBrush(QColor(79, 209, 197, 40))
+            self.outline.setZValue(25)
+            self.view.scene_obj.addItem(self.outline)
+            self.handles = [HandleItem(self, index) for index in range(4)]
+            for handle in self.handles:
+                self.view.scene_obj.addItem(handle)
+        self._placing = True
+        for handle, (x, y) in zip(self.handles, np.asarray(corners, np.float64)):
+            handle.setPos(float(x), float(y))
+        self._placing = False
+        self._redraw()
+
+    def corners(self) -> np.ndarray:
+        return np.array([[handle.pos().x(), handle.pos().y()] for handle in self.handles], np.float32)
+
+    def clear(self) -> None:
+        for item in [*self.handles, self.outline]:
+            if item is not None and item.scene() is not None:
+                item.scene().removeItem(item)
+        self.handles, self.outline = [], None
+
+    def clamp(self, point: QPointF) -> QPointF:
+        size = self.view.content_size() or (1.0, 1.0)
+        return QPointF(min(max(point.x(), -0.25 * size[0]), 1.25 * size[0]),
+                       min(max(point.y(), -0.25 * size[1]), 1.25 * size[1]))
+
+    def handle_moved(self) -> None:
+        if self._placing or not self.handles:
             return
-        self.slider.blockSignals(True)
-        self.slider.setValue(self._index(value))
-        self.slider.blockSignals(False)
-        self.valueChanged.emit(value)
-
-    def value(self):
-        value = self.spin.value()
-        return int(value) if self.parameter.kind == "int" else round(float(value), 4)
-
-    def setValue(self, value):
-        self.spin.setValue(value)
-
-
-class ParameterPanel(QWidget):
-    """Controls generated from an operation descriptor."""
-
-    changed = Signal()
-
-    def __init__(self):
-        super().__init__()
-        self.form = QFormLayout(self)
-        self.form.setContentsMargins(0, 2, 4, 2)
-        self.form.setSpacing(6)
-        self.form.setRowWrapPolicy(QFormLayout.WrapAllRows)
-        self.operation: Operation | None = None
-        self.controls: dict[str, QWidget] = {}
-        self.labels: dict[str, QLabel] = {}
-        self.language = "en"
-
-    def t(self, text: str) -> str:
-        return translate(text, self.language)
-
-    def build(self, operation: Operation | None, values: dict | None = None):
-        while self.form.rowCount():
-            self.form.removeRow(0)
-        self.controls.clear()
-        self.labels.clear()
-        self.operation = operation
-        if operation is None:
-            return
-        for parameter in operation.parameters:
-            if parameter.kind == "bool":
-                # A check box carries its own label and needs a single row.
-                control = QCheckBox(self.t(parameter.label))
-                control.setChecked(parameter.default)
-                control.toggled.connect(self._changed)
-                self.form.addRow(control)
-                self.controls[parameter.name] = control
-                self.labels[parameter.name] = control
-                continue
-            label = QLabel(self.t(parameter.label))
-            label.setObjectName("muted")
-            if parameter.kind == "choice":
-                control = QComboBox()
-                for value in parameter.choices:
-                    control.addItem(self.t(value), value)
-                control.setCurrentIndex(parameter.choices.index(parameter.default))
-                control.currentIndexChanged.connect(self._changed)
-            else:
-                control = NumberControl(parameter)
-                control.valueChanged.connect(self._changed)
-            self.form.addRow(label, control)
-            self.controls[parameter.name] = control
-            self.labels[parameter.name] = label
-        if values:
-            self.set_values(values, emit=False)
-        self._update_enabled()
-
-    def _changed(self, *_args):
-        self._update_enabled()
+        self._redraw()
         self.changed.emit()
 
-    def _update_enabled(self):
-        if self.operation is None:
+    def _redraw(self) -> None:
+        if self.outline is None or len(self.handles) < 4:
             return
-        values = self.values()
-        for parameter in self.operation.parameters:
-            enabled = parameter.is_enabled(values)
-            self.controls[parameter.name].setEnabled(enabled)
-            self.labels[parameter.name].setEnabled(enabled)
-            self.controls[parameter.name].setToolTip("" if enabled else self.t("Not used with the current settings"))
+        path = QPainterPath()
+        points = [handle.pos() for handle in self.handles]
+        path.moveTo(points[0])
+        for point in points[1:]:
+            path.lineTo(point)
+        path.closeSubpath()
+        self.outline.setPath(path)
 
-    def values(self) -> dict:
-        result = {}
-        if self.operation is None:
-            return result
-        for parameter in self.operation.parameters:
-            control = self.controls[parameter.name]
-            if parameter.kind == "bool":
-                result[parameter.name] = control.isChecked()
-            elif parameter.kind == "choice":
-                result[parameter.name] = control.currentData()
+
+# ============================================================================ viewer panel
+
+VIEW_MODES = (("compare", "Compare"), ("split", "Split"), ("original", "Original only"), ("result", "Result only"))
+
+
+class ViewerPanel(QWidget):
+    """The shared image area: view modes, zoom, region of interest and the three views.
+
+    Workspaces choose which modes make sense, draw their overlays on the views
+    and decide what the Result view shows; the panel itself holds no workflow logic.
+    """
+
+    roi_drawn = Signal(str, float, float, float, float)
+    line_drawn = Signal(str, float, float, float, float)
+    point_clicked = Signal(str, float, float)
+    pixel_hovered = Signal(str, int, int)
+    image_dropped = Signal(str)
+    active_changed = Signal(str)
+    roi_mode_toggled = Signal(bool)
+    clear_roi_requested = Signal()
+    drawer_toggled = Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self.language, self.mode, self.active = "en", "compare", "Result"
+        self.heading_texts = ("Original", "Result")
+        self._syncing = False
+        self._original = self._result = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self.mode_buttons: dict[str, QPushButton] = {}
+        for mode, _label in VIEW_MODES:
+            button = QPushButton()
+            button.setObjectName("viewMode")
+            button.setCheckable(True)
+            button.clicked.connect(lambda _checked=False, choice=mode: self.set_mode(choice))
+            self.mode_buttons[mode] = button
+            bar.addWidget(button)
+        bar.addSpacing(10)
+        self.roi_button = QPushButton()
+        self.roi_button.setObjectName("viewMode")
+        self.roi_button.setCheckable(True)
+        self.roi_button.toggled.connect(self.roi_mode_toggled)
+        self.clear_roi_button = QPushButton("×")
+        self.clear_roi_button.setObjectName("quiet")
+        self.clear_roi_button.setFixedWidth(30)
+        self.clear_roi_button.clicked.connect(self.clear_roi_requested)
+        bar.addWidget(self.roi_button)
+        bar.addWidget(self.clear_roi_button)
+        bar.addStretch()
+        self.zoom_out = QPushButton("−")
+        self.zoom_label = QLabel("—")
+        self.zoom_in = QPushButton("+")
+        self.actual = QPushButton("1:1")
+        self.fit = QPushButton("⤢")
+        for button in (self.zoom_out, self.zoom_in, self.actual, self.fit):
+            button.setObjectName("quiet")
+        self.zoom_out.setFixedWidth(32)
+        self.zoom_in.setFixedWidth(32)
+        self.zoom_label.setObjectName("muted")
+        self.zoom_label.setMinimumWidth(46)
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        self.zoom_out.clicked.connect(lambda: self.zoom_all(1 / 1.25))
+        self.zoom_in.clicked.connect(lambda: self.zoom_all(1.25))
+        self.actual.clicked.connect(self.actual_size)
+        self.fit.clicked.connect(self.fit_all)
+        self.drawer_button = QPushButton()
+        self.drawer_button.setObjectName("viewMode")
+        self.drawer_button.setCheckable(True)
+        self.drawer_button.toggled.connect(self.drawer_toggled)
+        for widget in (self.zoom_out, self.zoom_label, self.zoom_in, self.actual, self.fit):
+            bar.addWidget(widget)
+        bar.addSpacing(10)
+        bar.addWidget(self.drawer_button)
+        layout.addLayout(bar)
+        self.views: dict[str, ImageView] = {"Original": ImageView("Original"), "Result": ImageView("Result")}
+        self.split_view = SplitView()
+        self.cards: dict[str, QFrame] = {}
+        self.headings: dict[str, QLabel] = {}
+        self.details: dict[str, QLabel] = {}
+        self.badges: dict[str, QLabel] = {}
+        self.panels = QSplitter(Qt.Horizontal)
+        self.panels.setChildrenCollapsible(False)
+        for name, view in (("Original", self.views["Original"]), ("Result", self.views["Result"]), ("Split", self.split_view)):
+            self.panels.addWidget(self._card(name, view))
+        layout.addWidget(self.panels, 1)
+        for view in (*self.views.values(), self.split_view):
+            view.selected.connect(self._select)
+            view.zoom_requested.connect(self.zoom_all)
+            view.pixel_hovered.connect(self.pixel_hovered)
+            view.image_dropped.connect(self.image_dropped)
+            view.point_clicked.connect(self.point_clicked)
+            view.zoom_changed.connect(self._zoom_changed)
+        for view in self.views.values():
+            view.viewport_moved.connect(self._sync_pan)
+            view.roi_drawn.connect(self.roi_drawn)
+            view.line_drawn.connect(self.line_drawn)
+        self.quad = QuadEditor(self.views["Original"])
+        self.set_mode("compare")
+        self.retranslate()
+
+    def _card(self, name: str, view) -> QFrame:
+        card = QFrame()
+        card.setObjectName("panelCard")
+        card.setProperty("panel", "Result" if name == "Split" else name)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(8, 6, 8, 8)
+        box.setSpacing(4)
+        top = QHBoxLayout()
+        heading = QLabel()
+        heading.setObjectName("eyebrow")
+        heading.setProperty("panel", "Result" if name == "Split" else name)
+        badge = QLabel()
+        badge.setObjectName("badge")
+        badge.setVisible(False)
+        detail = QLabel()
+        detail.setObjectName("muted")
+        top.addWidget(heading)
+        top.addWidget(badge)
+        top.addStretch()
+        top.addWidget(detail)
+        box.addLayout(top)
+        box.addWidget(view, 1)
+        self.cards[name], self.headings[name], self.details[name], self.badges[name] = card, heading, detail, badge
+        return card
+
+    # ------------------------------------------------------------------ content
+    @property
+    def result_view(self) -> "ImageView":
+        return self.views["Result"]
+
+    def set_images(self, original, result) -> None:
+        self.views["Original"].set_image(original)
+        self.views["Result"].set_image(result)
+        if self.mode == "split":
+            self.split_view.set_images(original, result)
+        for name, image in (("Original", original), ("Result", result), ("Split", result)):
+            if image is None:
+                self.details[name].setText("")
             else:
-                result[parameter.name] = control.value()
-        return result
+                kind = "Gray" if image.ndim == 2 else "BGRA" if image.shape[2] == 4 else "Color"
+                self.details[name].setText(f"{image.shape[1]} × {image.shape[0]} · {translate(kind, self.language)}")
+        self._original, self._result = original, result
 
-    def set_values(self, values: dict, emit: bool = True):
-        if self.operation is None:
+    def set_headings(self, original: str, result: str) -> None:
+        """Workspace-specific titles, e.g. Reference / Test image (English, translated here)."""
+        self.heading_texts = (original, result)
+        self.retranslate()
+
+    def set_updating(self, updating: bool) -> None:
+        for name in ("Result", "Split"):
+            self.badges[name].setVisible(updating)
+
+    def set_modes(self, modes: tuple[str, ...], default: str) -> None:
+        for mode, button in self.mode_buttons.items():
+            button.setVisible(mode in modes)
+        self.set_mode(default)
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self.cards["Original"].setVisible(mode in ("compare", "original"))
+        self.cards["Result"].setVisible(mode in ("compare", "result"))
+        self.cards["Split"].setVisible(mode == "split")
+        for key, button in self.mode_buttons.items():
+            button.setChecked(key == mode)
+        if mode == "compare":
+            half = max(1, self.panels.width() // 2)
+            self.panels.setSizes([half, half, 0])
+        if mode == "split":
+            self.split_view.set_images(self._original, self._result)
+        QTimer.singleShot(0, self.fit_all)
+
+    def set_roi_available(self, available: bool, has_roi: bool) -> None:
+        self.roi_button.setVisible(available)
+        self.clear_roi_button.setVisible(available and has_roi)
+        if not available and self.roi_button.isChecked():
+            self.roi_button.setChecked(False)
+
+    def set_drawer_available(self, available: bool) -> None:
+        self.drawer_button.setVisible(available)
+
+    def set_tool_mode(self, mode: str) -> None:
+        for view in self.views.values():
+            view.set_tool_mode(mode)
+
+    def clear_overlays(self) -> None:
+        for view in self.views.values():
+            view.clear_overlay()
+        self.quad.clear()
+
+    # ------------------------------------------------------------------ zoom and pan
+    def visible_views(self):
+        views = [view for name, view in self.views.items() if self.cards[name].isVisible()]
+        return views + ([self.split_view] if self.cards["Split"].isVisible() else [])
+
+    def zoom_all(self, factor: float) -> None:
+        for view in (*self.views.values(), self.split_view):
+            view.set_zoom(factor)
+
+    def actual_size(self) -> None:
+        for view in (*self.views.values(), self.split_view):
+            view.set_absolute_zoom(1.0)
+
+    def fit_all(self) -> None:
+        for view in (*self.views.values(), self.split_view):
+            view.fit_image()
+
+    def _zoom_changed(self, name: str, zoom: float) -> None:
+        visible = self.visible_views()
+        if visible and name == visible[-1].name:
+            self.zoom_label.setText(f"{zoom * 100:.0f}%")
+
+    def _sync_pan(self, name: str, fx: float, fy: float) -> None:
+        if self._syncing:
             return
-        for parameter in self.operation.parameters:
-            if parameter.name not in values:
-                continue
-            control = self.controls[parameter.name]
-            control.blockSignals(True)
-            if parameter.kind == "bool":
-                control.setChecked(bool(values[parameter.name]))
-            elif parameter.kind == "choice":
-                control.setCurrentIndex(parameter.choices.index(values[parameter.name]))
-            else:
-                control.spin.blockSignals(True)
-                control.setValue(values[parameter.name])
-                control.spin.blockSignals(False)
-                control.slider.blockSignals(True)
-                control.slider.setValue(control._index(values[parameter.name]))
-                control.slider.blockSignals(False)
-            control.blockSignals(False)
-        self._update_enabled()
-        if emit:
-            self.changed.emit()
+        self._syncing = True
+        for other, view in self.views.items():
+            if other != name:
+                view.center_on_fraction(fx, fy)
+        self._syncing = False
 
-    def set_language(self, language: str):
+    def _select(self, name: str) -> None:
+        self.active = "Original" if name == "Original" else "Result"
+        self.active_changed.emit(self.active)
+
+    # ------------------------------------------------------------------ preferences
+    def set_language(self, language: str) -> None:
         self.language = language
-        if self.operation is None:
-            return
-        for parameter in self.operation.parameters:
-            self.labels[parameter.name].setText(self.t(parameter.label))
-            if parameter.kind == "choice":
-                control = self.controls[parameter.name]
-                control.blockSignals(True)
-                for index, value in enumerate(parameter.choices):
-                    control.setItemText(index, self.t(value))
-                control.blockSignals(False)
+        for view in (*self.views.values(), self.split_view):
+            view.set_language(language)
+        self.retranslate()
 
+    def set_theme(self, theme: str) -> None:
+        for view in (*self.views.values(), self.split_view):
+            view.set_theme(theme)
 
-# ============================================================================ analysis widgets
-
-SERIES_COLORS = {
-    "dark": {"Original": "#86BDEB", "Result": "#B5A3F1", "B": "#5A9BFF", "G": "#4CD38A", "R": "#FF6B6B", "L": "#D6E2EE"},
-    "light": {"Original": "#3F64C4", "Result": "#825ABD", "B": "#2F63D8", "G": "#1E9A5A", "R": "#D23B3B", "L": "#4A5570"},
-}
-
-
-class HistogramView(QWidget):
-    """Luminance overlay of both panels, or RGB channels of the active panel."""
-
-    def __init__(self):
-        super().__init__()
-        self.series: dict[str, np.ndarray] = {}
-        self.title = "LUMINANCE · ORIGINAL vs RESULT"
-        self.emphasis: str | None = "Result"
-        self.log_scale = False
-        self.language = "en"
-        self.theme = "dark"
-        self.setMinimumHeight(105)
-
-    def set_preferences(self, language: str, theme: str):
-        self.language, self.theme = language, theme
-        self.update()
-
-    def set_series(self, series: dict[str, np.ndarray], title: str, emphasis: str | None = None):
-        self.series, self.title, self.emphasis = series, title, emphasis
-        self.update()
-
-    def set_log_scale(self, enabled: bool):
-        self.log_scale = enabled
-        self.update()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        light = self.theme == "light"
-        colors = SERIES_COLORS[self.theme]
-        painter.fillRect(self.rect(), QColor(LIGHT["card"] if light else DARK["card"]))
-        area = QRectF(self.rect().adjusted(15, 23, -15, -22))
-        painter.setPen(QPen(QColor("#C6CEE1" if light else "#385069"), 1))
-        painter.drawRect(area)
-        legend_x = area.right()
-        for name, values in reversed(list(self.series.items())):
-            data = np.log1p(values.astype(np.float64)) if self.log_scale else values.astype(np.float64)
-            peak = max(float(data.max()), 1e-9)   # peak normalization keeps both curves legible
-            points = QPolygonF([QPointF(area.left() + i * area.width() / 255, area.bottom() - v * area.height() / peak)
-                                for i, v in enumerate(data)])
-            painter.setPen(QPen(QColor(colors[name]), 2.3 if name == self.emphasis or self.emphasis is None else 1.2))
-            painter.drawPolyline(points)
-        painter.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
-        for name in reversed(list(self.series)):
-            label = translate(name, self.language) if name in ("Original", "Result") else name
-            width = painter.fontMetrics().horizontalAdvance(label)
-            legend_x -= width + 16
-            painter.setPen(QColor(colors[name]))
-            painter.drawText(QPointF(legend_x, 15), label)
-        painter.setPen(QColor("#3B4770" if light else "#DAE9F7"))
-        painter.drawText(QPointF(15, 15), translate(self.title, self.language))
-        painter.setPen(QColor("#68738B" if light else "#9AB3C9"))
-        painter.drawText(QPointF(area.left(), area.bottom() + 15), "0")
-        painter.drawText(QPointF(area.right() - 20, area.bottom() + 15), "255")
-        if not self.series:
-            painter.drawText(area, Qt.AlignCenter, translate("No image", self.language))
-
-
-class CurveView(QWidget):
-    """Transformation curve s = T(r) of the selected point operation."""
-
-    def __init__(self):
-        super().__init__()
-        self.curve: np.ndarray | None = None
-        self.language = "en"
-        self.theme = "dark"
-        self.setFixedWidth(150)
-        self.setMinimumHeight(105)
-        self.setToolTip("")
-
-    def set_preferences(self, language: str, theme: str):
-        self.language, self.theme = language, theme
-        self.update()
-
-    def set_curve(self, curve: np.ndarray | None):
-        self.curve = curve
-        self.update()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        light = self.theme == "light"
-        painter.fillRect(self.rect(), QColor(LIGHT["card"] if light else DARK["card"]))
-        side = min(self.width() - 34, self.height() - 40)
-        area = QRectF(24, 22, side, side)
-        grid = QColor("#C6CEE1" if light else "#385069")
-        painter.setPen(QPen(grid, 1))
-        painter.drawRect(area)
-        painter.setPen(QPen(grid, 1, Qt.DashLine))
-        painter.drawLine(area.bottomLeft(), area.topRight())          # identity
-        painter.setPen(QColor("#3B4770" if light else "#DAE9F7"))
-        painter.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
-        painter.drawText(QPointF(4, 14), translate("CURVE s = T(r)", self.language))
-        painter.setPen(QColor("#68738B" if light else "#9AB3C9"))
-        painter.drawText(QPointF(area.left(), area.bottom() + 13), "r")
-        painter.drawText(QPointF(8, area.top() + 8), "s")
-        if self.curve is None:
-            return
-        points = QPolygonF([QPointF(area.left() + i * area.width() / 255, area.bottom() - int(v) * area.height() / 255)
-                            for i, v in enumerate(self.curve)])
-        painter.setPen(QPen(QColor(SERIES_COLORS[self.theme]["Result"]), 2.2))
-        painter.drawPolyline(points)
-
-
-class Debouncer:
-    """Run a callback once after a burst of calls has stopped."""
-
-    def __init__(self, parent, delay_ms: int, callback):
-        self.timer = QTimer(parent)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(delay_ms)
-        self.timer.timeout.connect(callback)
-
-    def __call__(self, *_args):
-        self.timer.start()
+    def retranslate(self) -> None:
+        t = lambda text: translate(text, self.language)  # noqa: E731
+        for mode, label in VIEW_MODES:
+            self.mode_buttons[mode].setText(t(label))
+        self.mode_buttons["compare"].setToolTip("Ctrl+1")
+        self.mode_buttons["split"].setToolTip("Ctrl+2")
+        self.mode_buttons["original"].setToolTip("Ctrl+3")
+        self.mode_buttons["result"].setToolTip("Ctrl+4")
+        self.roi_button.setText(t("ROI"))
+        self.roi_button.setToolTip(t("Draw a region of interest: tools, measurements and inspection use only that area"))
+        self.clear_roi_button.setToolTip(t("Clear the region of interest"))
+        self.zoom_in.setToolTip(t("Zoom in") + " (Ctrl++)")
+        self.zoom_out.setToolTip(t("Zoom out") + " (Ctrl+-)")
+        self.actual.setToolTip(t("Actual pixels (100%)"))
+        self.fit.setToolTip(t("Fit to window") + " (Ctrl+0)")
+        self.drawer_button.setText(t("Results"))
+        self.drawer_button.setToolTip(t("Show or hide the results area"))
+        self.headings["Original"].setText(t(self.heading_texts[0]).upper())
+        self.headings["Result"].setText(t(self.heading_texts[1]).upper())
+        self.headings["Split"].setText(t("Before / after").upper())
+        for name in ("Result", "Split"):
+            self.badges[name].setText(t("Updating…"))

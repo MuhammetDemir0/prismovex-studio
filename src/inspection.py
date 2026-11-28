@@ -29,6 +29,7 @@ class InspectionSettings:
     max_defect_area: int = 0       # pixels; 0 = any accepted defect may be large
     align: bool = True
     blur: int = 3                  # odd smoothing size before differencing
+    decide: bool = False           # show a PASS / FAIL verdict (quality control); otherwise list the differences only
 
     def __post_init__(self):
         if not 1 <= self.tolerance <= 254 or self.min_defect_area < 1 or self.max_defects < 0 \
@@ -132,6 +133,9 @@ def inspect(reference: np.ndarray, test: np.ndarray, settings: InspectionSetting
         inside[y:y + h, x:x + w] = 255
         mask &= inside
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    # Mean difference of every component in one pass (a mask per defect would
+    # scan the whole image once per defect).
+    sums = np.bincount(labels.ravel(), weights=difference.ravel(), minlength=count)
     defects = []
     for label in sorted(range(1, count), key=lambda item: -stats[item, cv2.CC_STAT_AREA]):
         x, y, w, h, area = (int(value) for value in stats[label])
@@ -139,18 +143,18 @@ def inspect(reference: np.ndarray, test: np.ndarray, settings: InspectionSetting
             continue
         corners = np.array([[x, y, 1], [x + w, y, 1], [x + w, y + h, 1], [x, y + h, 1]], np.float64)
         defects.append(Defect(len(defects) + 1, x, y, w, h, area, calibration.area(area),
-                              float(difference[labels == label].mean()), corners @ matrix.T))
+                              float(sums[label] / area), corners @ matrix.T))
     reasons: list[dict[str, Any]] = []
     rule_failed = False
     if not ok:
         reasons.append({"message": "Alignment failed; images were compared without alignment."})
     if len(defects) > settings.max_defects:
         rule_failed = True
-        reasons.append({"message": "{count} defects found; at most {limit} allowed.", "count": len(defects), "limit": settings.max_defects})
+        reasons.append({"message": "{count} differences found; at most {limit} allowed.", "count": len(defects), "limit": settings.max_defects})
     largest = max((item.area_px for item in defects), default=0)
     if settings.max_defect_area and largest > settings.max_defect_area:
         rule_failed = True
-        reasons.append({"message": "Largest defect is {area} px; the limit is {limit} px.", "area": largest, "limit": settings.max_defect_area})
+        reasons.append({"message": "Largest difference is {area} px; the limit is {limit} px.", "area": largest, "limit": settings.max_defect_area})
     # An unaligned comparison is not trustworthy, so it can never PASS.
     passed = ok and not rule_failed
     return InspectionResult(passed, tuple(defects), difference, aligned, matrix, score, ok, tuple(reasons), calibration, region)
@@ -181,3 +185,93 @@ def draw_overlay(test: np.ndarray, result: InspectionResult) -> np.ndarray:
     cv2.rectangle(out, (8, 8), (24 + text_w, 24 + text_h), color, -1)
     cv2.putText(out, label, (16, 16 + text_h), cv2.FONT_HERSHEY_DUPLEX, size, (255, 255, 255), thickness, cv2.LINE_AA)
     return out
+
+
+# ============================================================================ spot-the-difference game
+
+@dataclass(frozen=True)
+class Spot:
+    """One difference as a player sees it: nearby pieces of one change merged (reference coordinates)."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+    area_px: int
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return self.x + self.width / 2, self.y + self.height / 2
+
+    @property
+    def radius(self) -> float:
+        return max(self.width, self.height) / 2
+
+
+def group_differences(result: InspectionResult, gap: float | None = None) -> tuple[Spot, ...]:
+    """Merge differences that lie within ``gap`` pixels of each other into spots.
+
+    A changed object usually produces several pieces (outline, fill, shadow);
+    a player counts it once. ``gap`` defaults to 2 % of the image diagonal.
+    """
+    defects = list(result.defects)
+    if not defects:
+        return ()
+    height, width = result.difference.shape[:2]
+    gap = max(6.0, 0.02 * float(np.hypot(width, height))) if gap is None else gap
+    parent = list(range(len(defects)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for i, a in enumerate(defects):
+        for j in range(i + 1, len(defects)):
+            b = defects[j]
+            if (a.x - gap <= b.x + b.width and b.x - gap <= a.x + a.width
+                    and a.y - gap <= b.y + b.height and b.y - gap <= a.y + a.height):
+                parent[find(i)] = find(j)
+    groups: dict[int, list[Defect]] = {}
+    for index, defect in enumerate(defects):
+        groups.setdefault(find(index), []).append(defect)
+    spots = []
+    for members in groups.values():
+        x0 = min(item.x for item in members)
+        y0 = min(item.y for item in members)
+        x1 = max(item.x + item.width for item in members)
+        y1 = max(item.y + item.height for item in members)
+        spots.append(Spot(x0, y0, x1 - x0, y1 - y0, sum(item.area_px for item in members)))
+    # Reading order (top to bottom, left to right) so numbering is stable.
+    return tuple(sorted(spots, key=lambda spot: (round(spot.center[1] / max(gap * 4, 1)), spot.center[0])))
+
+
+def to_test(result: InspectionResult, x: float, y: float) -> tuple[float, float]:
+    """A reference point in the test image."""
+    tx, ty = result.matrix @ np.array([x, y, 1.0])
+    return float(tx), float(ty)
+
+
+def to_reference(result: InspectionResult, x: float, y: float) -> tuple[float, float]:
+    """A test-image point in the reference image (inverse of the alignment)."""
+    full = np.vstack([result.matrix, [0.0, 0.0, 1.0]])
+    rx, ry, _ = np.linalg.inv(full) @ np.array([x, y, 1.0])
+    return float(rx), float(ry)
+
+
+def test_scale(result: InspectionResult) -> float:
+    """How much larger a reference length appears in the test image."""
+    return float(np.sqrt(abs(np.linalg.det(result.matrix[:, :2]))))
+
+
+def spot_at(spots: tuple[Spot, ...], x: float, y: float, tolerance: float) -> int | None:
+    """Index of the spot a click at (x, y) (reference coordinates) hits, the nearest one if several."""
+    best, best_distance = None, None
+    for index, spot in enumerate(spots):
+        dx = max(spot.x - x, 0.0, x - (spot.x + spot.width))
+        dy = max(spot.y - y, 0.0, y - (spot.y + spot.height))
+        distance = float(np.hypot(dx, dy))
+        if distance <= tolerance and (best_distance is None or distance < best_distance):
+            best, best_distance = index, distance
+    return best
