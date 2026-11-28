@@ -18,8 +18,13 @@ import numpy as np
 
 WIDTH, HEIGHT = 720, 480
 GAP = 70                        # minimum distance between two changes, in pixels
+GROW = 1.8                      # a size change: clearly larger, never a subtle 10-40 %
+GROWABLE = ("flower", "tree", "balloon")
 PALETTE = ((52, 64, 235), (40, 180, 250), (60, 200, 90), (230, 120, 40), (200, 60, 200), (30, 30, 200),
            (250, 250, 250), (40, 220, 230), (160, 90, 40), (90, 40, 150))   # BGR: red, orange, green, blue, purple…
+GREEN = (60, 200, 90)
+# Colors that stand out on grass and sky: no green (a green flower on the lawn is invisible).
+BRIGHT = (PALETTE[0], PALETTE[1], PALETTE[3], PALETTE[4])
 
 
 @dataclass
@@ -121,9 +126,9 @@ def _scene(rng: np.random.Generator) -> list[Item]:
     for x in (rng.uniform(380, 430), rng.uniform(560, 640)):
         items.append(Item("tree", x, rng.uniform(270, 300), rng.uniform(48, 60), (40, 150, 50)))
     for x in rng.choice(np.arange(40, 700, 55), size=6, replace=False):
-        items.append(Item("flower", float(x), rng.uniform(410, 440), rng.uniform(9, 12), PALETTE[int(rng.integers(0, 5))]))
+        items.append(Item("flower", float(x), rng.uniform(410, 440), rng.uniform(9, 12), BRIGHT[int(rng.integers(0, len(BRIGHT)))]))
     for x in (rng.uniform(470, 520),):
-        items.append(Item("balloon", x, rng.uniform(150, 190), 22, PALETTE[int(rng.integers(0, 5))]))
+        items.append(Item("balloon", x, rng.uniform(150, 190), 22, BRIGHT[int(rng.integers(0, len(BRIGHT)))]))
     items.append(Item("bird", rng.uniform(250, 450), rng.uniform(170, 210), 18, (60, 60, 60)))
     return items
 
@@ -134,7 +139,7 @@ def _far_enough(item: Item, taken: list[Item]) -> bool:
 
 def _other_color(color, rng) -> tuple[int, int, int]:
     """A clearly different color (large change in hue and brightness)."""
-    choices = [c for c in PALETTE if np.abs(np.array(c) - np.array(color)).sum() > 220]
+    choices = [c for c in PALETTE if c != GREEN and np.abs(np.array(c) - np.array(color)).sum() > 220]
     return choices[int(rng.integers(0, len(choices)))]
 
 
@@ -153,15 +158,23 @@ def generate(seed: int, differences: int = 6) -> Puzzle:
         item = changed[index]
         if not _far_enough(item, picked):
             continue
-        action = rng.choice(["recolor", "remove", "grow"] if item.kind not in ("window", "door", "sun") else ["recolor"])
+        actions = ["recolor"]
+        if item.kind not in ("window", "door", "sun"):
+            actions.append("remove")
+        # A size change must be obvious, not "a bit bigger": compact objects only,
+        # nearly doubled, and at most one per puzzle.
+        if item.kind in GROWABLE and not any(what == "grow" for what, _box in changes):
+            actions.append("grow")
+        action = rng.choice(actions)
         if action == "recolor":
             item.color = _other_color(item.color, rng)
         elif action == "remove":
             item.kind = "none"
         else:
-            item.size *= 1.45
+            item.size *= GROW
         picked.append(items[index])
-        changes.append((str(action), items[index].box()))
+        box = item.box() if action == "grow" else items[index].box()     # an enlarged object covers more
+        changes.append((str(action), box))
     # If the scene ran out of separated objects, add new ones in free places.
     attempts = 0
     while len(changes) < differences and attempts < 200:
@@ -169,7 +182,7 @@ def generate(seed: int, differences: int = 6) -> Puzzle:
         kind = ("flower", "bird", "balloon")[int(rng.integers(0, 3))]
         y = {"flower": rng.uniform(400, 440), "bird": rng.uniform(140, 230), "balloon": rng.uniform(140, 220)}[kind]
         new = Item(kind, rng.uniform(40, WIDTH - 40), y, {"flower": 11, "bird": 18, "balloon": 20}[kind],
-                   PALETTE[int(rng.integers(0, 5))] if kind != "bird" else (60, 60, 60))
+                   BRIGHT[int(rng.integers(0, len(BRIGHT)))] if kind != "bird" else (60, 60, 60))
         if _far_enough(new, picked):
             changed.append(new)
             picked.append(new)

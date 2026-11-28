@@ -211,15 +211,13 @@ class MainWindow(QMainWindow):
         self.file_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.samples_menu = QMenu(self.file_label)
         self.samples_menu.aboutToShow.connect(self._fill_samples_menu)
-        self.file_label.clicked.connect(
-            lambda: self.samples_menu.popup(self.file_label.mapToGlobal(self.file_label.rect().bottomLeft())))
+        self.file_label.clicked.connect(self.show_samples_menu)
         self.samples_arrow = QToolButton()            # the visible cue that the name opens a menu
         self.samples_arrow.setObjectName("samplesArrow")
         self.samples_arrow.setText("▾")
         self.samples_arrow.setFixedSize(24, 26)
         self.samples_arrow.setCursor(Qt.PointingHandCursor)
-        self.samples_arrow.setPopupMode(QToolButton.InstantPopup)
-        self.samples_arrow.setMenu(self.samples_menu)
+        self.samples_arrow.clicked.connect(self.show_samples_menu)
         self._thumbnails: dict[str, QIcon] = {}
         self.file_detail = QLabel()
         self.file_detail.setObjectName("muted")
@@ -259,6 +257,10 @@ class MainWindow(QMainWindow):
         for button in (self.open_button, self.save_button, self.more_button):
             row.addWidget(button)
         return bar
+
+    def show_samples_menu(self):
+        """The name and the arrow open the same menu in the same place: under the name."""
+        self.samples_menu.popup(self.file_label.mapToGlobal(self.file_label.rect().bottomLeft()))
 
     def _fill_samples_menu(self):
         """List the images in the samples folder; picking one opens it in the current workspace."""

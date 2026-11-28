@@ -99,9 +99,10 @@ class InspectionTests(unittest.TestCase):
 
     def test_generated_puzzles_have_their_changes_where_the_detector_sees_them(self):
         from puzzles import generate
-        for seed in range(8):
+        for seed in range(40):
             puzzle = generate(seed)
             self.assertEqual(len(puzzle.changes), 6)
+            self.assertLessEqual([what for what, _box in puzzle.changes].count("grow"), 1)   # size changes stay rare
             self.assertFalse(np.array_equal(puzzle.original, puzzle.changed))
             result = inspect(puzzle.original, puzzle.changed, InspectionSettings(align=False))
             for _what, (x0, y0, x1, y1) in puzzle.changes:          # every true change is detected somewhere in its box

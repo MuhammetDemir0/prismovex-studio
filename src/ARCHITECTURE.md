@@ -2,7 +2,7 @@
 
 ## Status
 
-Version 1.0.1 is a self-contained desktop application that grew out of the
+Version 1.0.2 is a self-contained desktop application that grew out of the
 COMP 4360 midterm, positioned for three markets: life-science labs
 (measurement), manufacturing quality control (golden-sample inspection) and
 document digitization. It is the foundation of a commercial product but not
